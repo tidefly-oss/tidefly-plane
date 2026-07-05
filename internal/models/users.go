@@ -94,9 +94,10 @@ type SystemSettings struct {
 	NotifyOnDeploy               bool      `gorm:"default:true"               json:"notify_on_deploy"`
 	NotifyOnContainerDown        bool      `gorm:"default:true"               json:"notify_on_container_down"`
 	NotifyOnWebhookFail          bool      `gorm:"default:true"               json:"notify_on_webhook_fail"`
-	CaddyBaseDomain              string    `gorm:"size:255"                   json:"caddy_base_domain"`
+	TraefikBaseDomain            string    `gorm:"size:255"                   json:"traefik_base_domain"`
 	APIDocsEnabled               bool      `gorm:"default:true"               json:"api_docs_enabled"`
 	UpdatedAt                    time.Time `                                  json:"updated_at"`
 	NotificationsEnabled         bool      `gorm:"default:true"               json:"notifications_enabled"`
 	ExternalNotificationsEnabled bool      `gorm:"default:false"              json:"external_notifications_enabled"`
+	TraefikDashboardEnabled      bool      `gorm:"default:false" json:"traefik_dashboard_enabled"`
 }
