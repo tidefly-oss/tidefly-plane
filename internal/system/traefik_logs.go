@@ -106,7 +106,7 @@ func (h *Handler) resolveProxyContainer(ctx context.Context) (string, error) {
 	if fallback != "" {
 		return fallback, nil
 	}
-	return "", fmt.Errorf("proxy container not found (no container labelled tidefly.role=proxy)")
+	return "", fmt.Errorf("proxy container not found (no container labeled tidefly.role=proxy)")
 }
 
 func (h *Handler) TraefikLogs(w http.ResponseWriter, r *http.Request) {
