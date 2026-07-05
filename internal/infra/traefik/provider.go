@@ -305,7 +305,7 @@ func (p *Provider) addTraefikDashboardRoute(cfg *TraefikConfig) {
 	}
 
 	cfg.HTTP.Routers["traefik-dashboard"] = Router{
-		Rule:        fmt.Sprintf("Host(`%s`) && (PathPrefix(`/api`) || PathPrefix(`/dashboard`))", host),
+		Rule:        fmt.Sprintf("Host(`%s`)", host), // ← nur Host, kein PathPrefix
 		Service:     "api@internal",
 		EntryPoints: p.entryPoints(),
 		Middlewares: []string{"tidefly-ratelimit", "tidefly-headers", "tidefly-auth"},
