@@ -186,7 +186,7 @@ func (h *Handler) blueGreenUpdate(ctx context.Context, cli *dockerclient.Client,
 	// org.opencontainers.image.version) instead of the old container's
 	// stale ones — otherwise the version check keeps reporting the old
 	// version forever, since it reads Labels off the live container.
-	newImageInfo, _, err := cli.ImageInspectWithRaw(ctx, newImage)
+	newImageInfo, err := cli.ImageInspect(ctx, newImage)
 	if err != nil {
 		return fmt.Errorf("inspect new image %s: %w", newImage, err)
 	}
