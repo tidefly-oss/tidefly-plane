@@ -252,46 +252,6 @@ func (c *Client) StreamLogs(
 	return ch, nil
 }
 
-// ── Routes ────────────────────────────────────────────────────────────────────
-
-func (c *Client) RegisterRoute(_ context.Context, workerID, upstream, domain string, tls bool) error {
-	conn, err := c.conn(workerID)
-	if err != nil {
-		return err
-	}
-	_, err = conn.Send(
-		&agentpb.PlaneMessage{
-			CommandId: cmdID(),
-			WorkerId:  workerID,
-			Payload: &agentpb.PlaneMessage_RegisterRoute{
-				RegisterRoute: &agentpb.CmdRegisterRoute{
-					Upstream: upstream,
-					Domain:   domain,
-					Tls:      tls,
-				},
-			},
-		},
-	)
-	return err
-}
-
-func (c *Client) RemoveRoute(_ context.Context, workerID, domain string) error {
-	conn, err := c.conn(workerID)
-	if err != nil {
-		return err
-	}
-	_, err = conn.Send(
-		&agentpb.PlaneMessage{
-			CommandId: cmdID(),
-			WorkerId:  workerID,
-			Payload: &agentpb.PlaneMessage_RemoveRoute{
-				RemoveRoute: &agentpb.CmdRemoveRoute{Domain: domain},
-			},
-		},
-	)
-	return err
-}
-
 // ── Status ────────────────────────────────────────────────────────────────────
 
 func (c *Client) IsConnected(workerID string) bool {
