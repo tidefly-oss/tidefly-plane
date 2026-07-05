@@ -146,6 +146,13 @@ func RunSelfUpdateFinish() {
 
 	containerCfg := greenInfo.Config
 	containerCfg.Image = image
+	if newImageInfo, _, err := cli.ImageInspectWithRaw(ctx, image); err == nil {
+		if newImageInfo.Config != nil && newImageInfo.Config.Labels != nil {
+			containerCfg.Labels = newImageInfo.Config.Labels
+		}
+	} else {
+		slog.Warn("self_update_finish: could not inspect new image for fresh labels", "error", err)
+	}
 	hostCfg := greenInfo.HostConfig
 	hostCfg.PortBindings = portBindings
 	hostCfg.PublishAllPorts = false
