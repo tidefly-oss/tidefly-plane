@@ -302,28 +302,7 @@ func (s *Server) buildTLSConfig() (*tls.Config, error) {
 		return nil, fmt.Errorf("get CA cert: %w", err)
 	}
 
-	var dnsNames []string
-	if instanceURL := os.Getenv("INSTANCE_URL"); instanceURL != "" {
-		host := strings.TrimPrefix(instanceURL, "https://")
-		host = strings.TrimPrefix(host, "http://")
-		host = strings.TrimSuffix(host, "/")
-		if host != "" {
-			dnsNames = append(dnsNames, host)
-		}
-	}
-	if caddyDomain := os.Getenv("CADDY_BASE_DOMAIN"); caddyDomain != "" {
-		candidate := "dashboard." + caddyDomain
-		found := false
-		for _, n := range dnsNames {
-			if n == candidate {
-				found = true
-				break
-			}
-		}
-		if !found {
-			dnsNames = append(dnsNames, candidate)
-		}
-	}
+	dnsNames := s.planeCertSANs()
 
 	_, planeCertPEM, planeKeyPEM, err := s.caService.IssuePlaneCert(dnsNames)
 	if err != nil {
@@ -346,6 +325,40 @@ func (s *Server) buildTLSConfig() (*tls.Config, error) {
 		ClientAuth:   tls.RequireAndVerifyClientCert,
 		MinVersion:   tls.VersionTLS13,
 	}, nil
+}
+
+// planeCertSANs collects the DNS names that go into the Plane certificate.
+func (s *Server) planeCertSANs() []string {
+	var dnsNames []string
+
+	if instanceURL := os.Getenv("INSTANCE_URL"); instanceURL != "" {
+		host := strings.TrimPrefix(instanceURL, "https://")
+		host = strings.TrimPrefix(host, "http://")
+		host = strings.TrimSuffix(host, "/")
+		if host != "" {
+			dnsNames = appendUnique(dnsNames, host)
+		}
+	}
+
+	// Base domain — prefer TRAEFIK_BASE_DOMAIN, fall back to legacy CADDY_BASE_DOMAIN.
+	baseDomain := os.Getenv("TRAEFIK_BASE_DOMAIN")
+	if baseDomain == "" {
+		baseDomain = os.Getenv("CADDY_BASE_DOMAIN")
+	}
+	if baseDomain != "" {
+		dnsNames = appendUnique(dnsNames, "dashboard."+baseDomain)
+	}
+
+	return dnsNames
+}
+
+func appendUnique(list []string, v string) []string {
+	for _, existing := range list {
+		if existing == v {
+			return list
+		}
+	}
+	return append(list, v)
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
