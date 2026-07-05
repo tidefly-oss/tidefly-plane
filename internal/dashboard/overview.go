@@ -16,6 +16,12 @@ type systemInfoSnapshot struct {
 	TideflyVersion string `json:"tidefly_version"`
 }
 
+type overviewNetwork struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Labels map[string]string `json:"labels,omitempty"`
+}
+
 type overviewOutput struct {
 	Body overviewBody
 }
@@ -26,7 +32,7 @@ type overviewBody struct {
 	Notifications []models.Notification  `json:"notifications"`
 	Containers    []runtime.Container    `json:"containers"`
 	Images        []runtime.Image        `json:"images"`
-	Networks      []runtime.Network      `json:"networks"`
+	Networks      []overviewNetwork      `json:"networks"`
 	Volumes       []runtime.Volume       `json:"volumes"`
 	Settings      *models.SystemSettings `json:"settings,omitempty"`
 	SystemInfo    *systemInfoSnapshot    `json:"system_info,omitempty"`
@@ -132,24 +138,23 @@ func (h *Handler) fetchImages(ctx context.Context, isAdmin bool, allowed map[str
 	mu.Unlock()
 }
 
-func (h *Handler) fetchNetworks(ctx context.Context, isAdmin bool, allowed map[string]struct{}, mu *sync.Mutex, out *[]runtime.Network, setErr func(error)) {
+func (h *Handler) fetchNetworks(ctx context.Context, isAdmin bool, allowed map[string]struct{}, mu *sync.Mutex, out *[]overviewNetwork, setErr func(error)) {
 	nets, err := h.runtime.ListNetworks(ctx)
 	if err != nil {
 		setErr(err)
 		return
 	}
-	filtered := make([]runtime.Network, 0, len(nets))
+	filtered := make([]overviewNetwork, 0, len(nets))
 	for _, n := range nets {
 		if !access.IsManaged(n.Labels) || n.Name == access.NetworkProxy {
 			continue
 		}
-		if isAdmin {
-			filtered = append(filtered, n)
-			continue
+		if !isAdmin {
+			if _, ok := allowed[n.Name]; !ok {
+				continue
+			}
 		}
-		if _, ok := allowed[n.Name]; ok {
-			filtered = append(filtered, n)
-		}
+		filtered = append(filtered, overviewNetwork{ID: n.ID, Name: n.Name, Labels: n.Labels})
 	}
 	mu.Lock()
 	*out = filtered
@@ -239,7 +244,7 @@ func (h *Handler) overview(ctx context.Context, _ *struct{}) (*overviewOutput, e
 		notifications []models.Notification
 		containers    []runtime.Container
 		images        []runtime.Image
-		networks      []runtime.Network
+		networks      []overviewNetwork
 		volumes       []runtime.Volume
 		settings      *models.SystemSettings
 		versionInfo   *system.VersionInfo
