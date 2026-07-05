@@ -182,8 +182,20 @@ func (h *Handler) blueGreenUpdate(ctx context.Context, cli *dockerclient.Client,
 	originalPortBindings := info.HostConfig.PortBindings
 	_ = cli.ContainerRemove(ctx, greenName, dockercontainer.RemoveOptions{Force: true})
 
+	// Inspect the freshly pulled image so we carry over ITS labels (e.g.
+	// org.opencontainers.image.version) instead of the old container's
+	// stale ones — otherwise the version check keeps reporting the old
+	// version forever, since it reads Labels off the live container.
+	newImageInfo, err := cli.ImageInspect(ctx, newImage)
+	if err != nil {
+		return fmt.Errorf("inspect new image %s: %w", newImage, err)
+	}
+
 	containerCfg := info.Config
 	containerCfg.Image = newImage
+	if newImageInfo.Config != nil && newImageInfo.Config.Labels != nil {
+		containerCfg.Labels = newImageInfo.Config.Labels
+	}
 	hostCfg := info.HostConfig
 	hostCfg.PortBindings = nil
 	hostCfg.PublishAllPorts = false
