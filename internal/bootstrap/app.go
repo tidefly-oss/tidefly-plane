@@ -15,9 +15,9 @@ import (
 	"github.com/tidefly-oss/tidefly-plane/internal/agent"
 	"github.com/tidefly-oss/tidefly-plane/internal/auth"
 	"github.com/tidefly-oss/tidefly-plane/internal/git"
-	caddysvc "github.com/tidefly-oss/tidefly-plane/internal/infra/caddy"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/ingress"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime"
+	traefikprovider "github.com/tidefly-oss/tidefly-plane/internal/infra/traefik"
 	"github.com/tidefly-oss/tidefly-plane/internal/jobs"
 	"github.com/tidefly-oss/tidefly-plane/internal/logmon"
 	middleware2 "github.com/tidefly-oss/tidefly-plane/internal/middleware"
@@ -37,26 +37,26 @@ import (
 )
 
 type App struct {
-	cfg         *config.Config
-	log         *applogger.Logger
-	rt          runtime.Runtime
-	db          *gorm.DB
-	jwtSvc      *auth.JWTService
-	tokenStore  *auth.TokenStore
-	caddy       *caddysvc.Client
-	templateLd  *template.Loader
-	gitSvc      *git.Service
-	webhookSvc  *webhook.Service
-	jobServer   *jobs.Server
-	riverClient *river.Client[pgx.Tx]
-	notifSvc    *notification.Service
-	notifierSvc *notification.Notifier
-	metrics     *metrics.Registry
-	caService   *ca.Service
-	agentSrv    *agent.Server
-	bus         *eventbus.Bus
-	ingress     ingress.Adapter
-	reconciler  *reconciler.Reconciler
+	cfg             *config.Config
+	log             *applogger.Logger
+	rt              runtime.Runtime
+	db              *gorm.DB
+	jwtSvc          *auth.JWTService
+	tokenStore      *auth.TokenStore
+	traefikProvider *traefikprovider.Provider
+	templateLd      *template.Loader
+	gitSvc          *git.Service
+	webhookSvc      *webhook.Service
+	jobServer       *jobs.Server
+	riverClient     *river.Client[pgx.Tx]
+	notifSvc        *notification.Service
+	notifierSvc     *notification.Notifier
+	metrics         *metrics.Registry
+	caService       *ca.Service
+	agentSrv        *agent.Server
+	bus             *eventbus.Bus
+	ingress         ingress.Adapter
+	reconciler      *reconciler.Reconciler
 }
 
 func NewApp(
@@ -66,7 +66,7 @@ func NewApp(
 	db *gorm.DB,
 	jwtSvc *auth.JWTService,
 	tokenStore *auth.TokenStore,
-	caddy *caddysvc.Client,
+	traefikProv *traefikprovider.Provider,
 	templateLd *template.Loader,
 	notifSvc *notification.Service,
 	gitSvc *git.Service,
@@ -80,26 +80,26 @@ func NewApp(
 	ingressAdapter ingress.Adapter,
 ) *App {
 	app := &App{
-		cfg:         cfg,
-		log:         log,
-		rt:          rt,
-		db:          db,
-		jwtSvc:      jwtSvc,
-		tokenStore:  tokenStore,
-		caddy:       caddy,
-		templateLd:  templateLd,
-		notifSvc:    notifSvc,
-		gitSvc:      gitSvc,
-		webhookSvc:  webhookSvc,
-		jobServer:   jobServer,
-		riverClient: jobServer.Client(),
-		notifierSvc: notifierSvc,
-		metrics:     metricsReg,
-		caService:   caService,
-		agentSrv:    agentSrv,
-		bus:         bus,
-		ingress:     ingressAdapter,
-		reconciler:  reconciler.New(db, rt, ingressAdapter, notifSvc, log),
+		cfg:             cfg,
+		log:             log,
+		rt:              rt,
+		db:              db,
+		jwtSvc:          jwtSvc,
+		tokenStore:      tokenStore,
+		traefikProvider: traefikProv,
+		templateLd:      templateLd,
+		notifSvc:        notifSvc,
+		gitSvc:          gitSvc,
+		webhookSvc:      webhookSvc,
+		jobServer:       jobServer,
+		riverClient:     jobServer.Client(),
+		notifierSvc:     notifierSvc,
+		metrics:         metricsReg,
+		caService:       caService,
+		agentSrv:        agentSrv,
+		bus:             bus,
+		ingress:         ingressAdapter,
+		reconciler:      reconciler.New(db, rt, ingressAdapter, notifSvc, log),
 	}
 
 	log.SetNotifier(
@@ -123,17 +123,10 @@ func NewApp(
 func (a *App) Run(ctx context.Context) error {
 	eg, ctx := errgroup.WithContext(ctx)
 
-	if a.cfg.Caddy.Enabled {
-		if err := a.caddy.Bootstrap(ctx); err != nil {
-			a.log.Warn("app", "caddy bootstrap failed — continuing without proxy", err)
-		} else {
-			a.log.Info("app", "caddy bootstrapped successfully")
-		}
-		if err := a.caddy.RegisterDashboard(ctx); err != nil {
-			a.log.Warn("app", "dashboard route registration failed", err)
-		} else {
-			a.log.Info("app", fmt.Sprintf("dashboard: https://dashboard.%s", a.cfg.Caddy.BaseDomain))
-			a.log.Info("app", fmt.Sprintf("api: https://tidefly.%s", a.cfg.Caddy.BaseDomain))
+	if a.cfg.Traefik.Enabled && a.cfg.Traefik.BaseDomain != "" {
+		a.log.Info("app", fmt.Sprintf("traefik provider active — dashboard: https://dashboard.%s", a.cfg.Traefik.BaseDomain))
+		if a.cfg.Traefik.DashboardEnabled {
+			a.log.Info("app", fmt.Sprintf("traefik dashboard exposed (auth-gated): https://traefik.%s/dashboard/", a.cfg.Traefik.BaseDomain))
 		}
 	}
 
@@ -160,7 +153,6 @@ func (a *App) startBackgroundServices(eg *errgroup.Group, ctx context.Context) {
 		))
 	}
 
-	// Reconciler — Kubernetes-style desired↔actual loop (30s interval)
 	eg.Go(func() error { return a.reconciler.Run(ctx) })
 	a.log.Info("app", "reconciler started (interval: 30s)")
 
@@ -247,17 +239,29 @@ func (a *App) buildRouter() chi.Router {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 
+	// Traefik HTTP Provider — kein Auth, nur intern erreichbar
+	r.Get("/api/v1/internal/traefik-config", a.traefikProvider.Handler())
+
+	// Traefik ForwardAuth — validiert Bearer ODER Refresh-Cookie. Bei fehlender
+	// Browser-Session → Redirect auf die Tidefly-Login-Seite.
+	loginURL := ""
+	if a.cfg.Traefik.BaseDomain != "" {
+		loginURL = fmt.Sprintf("https://dashboard.%s/login", a.cfg.Traefik.BaseDomain)
+	}
+	r.Get("/api/v1/auth/traefik", traefikprovider.ForwardAuthHandler(a.jwtSvc, a.tokenStore, loginURL))
+
 	humaAPI := humachi.New(r, humaConfig)
 	humaAPI.UseMiddleware(middleware2.InjectHumaContext())
 
 	Register(
-		humaAPI, r, a.jwtSvc, a.tokenStore, a.caddy, a.rt, a.db, a.log,
+		humaAPI, r, a.jwtSvc, a.tokenStore, a.rt, a.db, a.log,
 		a.templateLd, a.notifSvc, a.gitSvc, a.webhookSvc,
 		a.riverClient, a.notifierSvc, a.metrics,
 		a.caService,
 		agent.NewClient(a.agentSrv.Registry()),
 		a.bus,
 		a.ingress,
+		a.cfg.Traefik.BaseDomain, // cookieDomain
 	)
 
 	return r

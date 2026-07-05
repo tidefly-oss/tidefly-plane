@@ -2,7 +2,6 @@ package container
 
 import (
 	"github.com/olahol/melody"
-	caddysvc "github.com/tidefly-oss/tidefly-plane/internal/infra/caddy"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/eventbus"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/logger"
@@ -15,7 +14,6 @@ type Handler struct {
 	access  *accessService
 	db      *gorm.DB
 	log     *logger.Logger
-	caddy   *caddysvc.Client
 	bus     *eventbus.Bus
 	execMel *melody.Melody
 }
@@ -24,7 +22,6 @@ func NewHandler(
 	rt runtime.Runtime,
 	db *gorm.DB,
 	log *logger.Logger,
-	caddy *caddysvc.Client,
 	bus *eventbus.Bus,
 ) *Handler {
 	m := melody.New()
@@ -35,14 +32,9 @@ func NewHandler(
 		access:  newAccessService(db),
 		db:      db,
 		log:     log,
-		caddy:   caddy,
 		bus:     bus,
 		execMel: m,
 	}
 	h.setupExecHandlers()
 	return h
-}
-
-func (h *Handler) CaddyEnabled() bool {
-	return h.caddy != nil
 }

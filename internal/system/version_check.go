@@ -17,11 +17,11 @@ const (
 	githubAPIBase          = "https://api.github.com/repos/tidefly-oss/%s/releases/latest"
 	versionRefreshInterval = 20 * time.Minute
 
-	componentPlane = "plane"
-	componentUI    = "ui"
-	componentAgent = "agent"
-	componentCaddy = "caddy"
-	versionUnknown = "unknown"
+	componentPlane   = "plane"
+	componentUI      = "ui"
+	componentAgent   = "agent"
+	componentTraefik = "traefik"
+	versionUnknown   = "unknown"
 )
 
 type ComponentVersion struct {
@@ -46,8 +46,6 @@ type versionCache struct {
 
 var globalVersionCache = &versionCache{}
 
-// get returns cached info, or nil if not yet populated.
-// TTL is managed by the background ticker in StartVersionRefresh.
 func (c *versionCache) get() *versionInfo {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -134,9 +132,7 @@ func (h *Handler) fetchVersionInfo(ctx context.Context) (*versionInfo, error) {
 		{name: componentAgent, repo: "tidefly-agent", currentFn: func() string {
 			return h.getContainerVersion(ctx, "tidefly_agent")
 		}},
-		{name: componentCaddy, repo: "tidefly-caddy", currentFn: func() string {
-			return h.getContainerVersion(ctx, "tidefly_caddy")
-		}},
+		// Traefik ist official image — kein tidefly-oss repo, version check überspringen
 	}
 	results := make([]ComponentVersion, len(components))
 	var wg sync.WaitGroup
@@ -172,8 +168,6 @@ func (h *Handler) fetchVersionInfo(ctx context.Context) (*versionInfo, error) {
 	return info, nil
 }
 
-// StartVersionRefresh warms the cache immediately and refreshes every 20 minutes.
-// Call once at app startup.
 func (h *Handler) StartVersionRefresh(ctx context.Context) {
 	refresh := func() {
 		fetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -183,7 +177,7 @@ func (h *Handler) StartVersionRefresh(ctx context.Context) {
 		}
 	}
 
-	go refresh() // sofort beim Start, non-blocking
+	go refresh()
 
 	go func() {
 		ticker := time.NewTicker(versionRefreshInterval)
@@ -251,7 +245,6 @@ type VersionOutput struct {
 func (h *Handler) version(ctx context.Context, _ *VersionInput) (*VersionOutput, error) {
 	info := globalVersionCache.get()
 	if info == nil {
-		// Cache noch nicht warm — einmalig synchron fetchen
 		var err error
 		info, err = h.fetchVersionInfo(ctx)
 		if err != nil {

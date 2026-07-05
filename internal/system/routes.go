@@ -9,7 +9,6 @@ import (
 )
 
 func (h *Handler) RegisterRoutes(api huma.API, mw huma.Middlewares, adminMw huma.Middlewares) {
-	// No auth — Docker healthcheck, K8s probes, uptime monitors
 	huma.Register(api, httpx.Op("system-health", "GET", httpx.V1+"/system/health", "Liveness check", "System"), h.health)
 	huma.Register(api, httpx.Op("system-info", "GET", httpx.V1+"/system/info", "Runtime info", "System", mw...), h.info)
 	huma.Register(api, httpx.Op("system-ports", "GET", httpx.V1+"/system/ports", "Used host ports", "System", mw...), h.usedPorts)
@@ -19,5 +18,5 @@ func (h *Handler) RegisterRoutes(api huma.API, mw huma.Middlewares, adminMw huma
 }
 
 func (h *Handler) RegisterSSERoutes(r chi.Router, sseAuth func(http.Handler) http.Handler) {
-	r.With(sseAuth).Get(httpx.V1+"/system/caddy-logs", h.CaddyLogs)
+	r.With(sseAuth).Get(httpx.V1+"/system/traefik-logs", h.TraefikLogs)
 }

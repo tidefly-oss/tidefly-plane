@@ -33,7 +33,6 @@ import (
 	"github.com/tidefly-oss/tidefly-plane/internal/webhook"
 	"github.com/tidefly-oss/tidefly-plane/internal/ws"
 
-	caddysvc "github.com/tidefly-oss/tidefly-plane/internal/infra/caddy"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/ingress"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/ca"
@@ -61,7 +60,6 @@ func Register(
 	r chi.Router,
 	jwtSvc *auth.JWTService,
 	tokenStore *auth.TokenStore,
-	caddy *caddysvc.Client,
 	rt runtime.Runtime,
 	db *gorm.DB,
 	log *applogger.Logger,
@@ -76,6 +74,7 @@ func Register(
 	agentClient *agent.Client,
 	bus *eventbus.Bus,
 	ingressAdapter ingress.Adapter,
+	cookieDomain string,
 ) {
 	deployer := deploy.New(rt, db)
 
@@ -107,11 +106,11 @@ func Register(
 	// ── Auth ──────────────────────────────────────────────────────────────────
 	r.Group(func(r chi.Router) {
 		r.Use(middleware2.RateLimitAuth())
-		auth.NewHandler(db, jwtSvc, tokenStore, log).RegisterRoutes(api, mw)
+		auth.NewHandler(db, jwtSvc, tokenStore, log, cookieDomain).RegisterRoutes(api, mw)
 	})
 
 	// ── REST ──────────────────────────────────────────────────────────────────
-	admin.NewHandler(db, log, notifier, caddy).RegisterRoutes(api, adminMw)
+	admin.NewHandler(db, log, notifier).RegisterRoutes(api, adminMw)
 	git.NewHandler(gitSvc, db, log, bus).RegisterRoutes(api, mw)
 	image.NewHandler(rt, bus).RegisterRoutes(api, mw, adminMw)
 	network.NewHandler(rt, log, db, bus).RegisterRoutes(api, mw, adminMw)
@@ -125,7 +124,7 @@ func Register(
 	// ── REST + SSE ────────────────────────────────────────────────────────────
 	agent.NewHandler(db, caService, agentClient, bus, log).RegisterRoutes(api, r, mw, adminMw, sseAuth)
 	backup.NewHandler(db).RegisterRoutes(api, r, mw, adminMw, sseAuth)
-	container.NewHandler(rt, db, log, caddy, bus).RegisterRoutes(api, r, mw, sseAuth)
+	container.NewHandler(rt, db, log, bus).RegisterRoutes(api, r, mw, sseAuth)
 	applog.NewHandler(db).RegisterRoutes(api, r, mw, adminMw, sseAuth)
 	webhook.NewHandler(db, riverClient, log, webhookSvc).RegisterRoutes(api, r, mw)
 

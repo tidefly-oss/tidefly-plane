@@ -13,7 +13,6 @@ import (
 	agentpb "github.com/tidefly-oss/tidefly-plane/internal/agent/proto"
 	"github.com/tidefly-oss/tidefly-plane/internal/converter"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/ingress"
-	caddyingress "github.com/tidefly-oss/tidefly-plane/internal/infra/ingress/caddy"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime"
 	"github.com/tidefly-oss/tidefly-plane/internal/manifest"
 	"github.com/tidefly-oss/tidefly-plane/internal/models"
@@ -391,18 +390,14 @@ func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) err
 		}
 	}
 
+	// Traefik picks up the route automatically via HTTP Provider — no explicit registration needed.
 	var publicURL string
 	if resolved.Expose.Domain != "" {
-		route := caddyingress.RouteFromManifest(resolved.Name, resolved.Expose.Domain, resolved.Expose.Port, resolved.Expose.TLS, resolved.Expose.WWW)
-		if err := w.h.ingress.AddRoute(ctx, route); err != nil {
-			w.h.log.Warnw("jobs", "failed to register ingress route", "service", resolved.Name, "error", err)
-		} else {
-			scheme := "https"
-			if !resolved.Expose.TLS {
-				scheme = "http"
-			}
-			publicURL = fmt.Sprintf("%s://%s", scheme, resolved.Expose.Domain)
+		scheme := "https"
+		if !resolved.Expose.TLS {
+			scheme = "http"
 		}
+		publicURL = fmt.Sprintf("%s://%s", scheme, resolved.Expose.Domain)
 	}
 
 	rawJSON, _ := json.Marshal(raw)
@@ -615,14 +610,7 @@ func (w *UpdateWorker) Work(ctx context.Context, job *river.Job[UpdateArgs]) err
 		return nil
 	}
 
-	if p.Domain != "" {
-		resolved, _ := manifest.Resolve(&raw)
-		if resolved != nil && resolved.Expose.Domain != "" {
-			_ = w.h.ingress.UpdateRoute(ctx, caddyingress.RouteFromManifest(
-				svc.Name, resolved.Expose.Domain, resolved.Expose.Port, resolved.Expose.TLS, resolved.Expose.WWW,
-			))
-		}
-	}
+	// Domain change: Traefik picks it up automatically via HTTP Provider (DB-driven).
 
 	if p.Image != "" {
 		w.h.removeContainers(ctx, svc.Name)

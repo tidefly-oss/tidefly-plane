@@ -1,12 +1,9 @@
 package system
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -22,8 +19,6 @@ import (
 
 const (
 	systemUpdateID  = "system-update"
-	caddyAdminURL   = "http://tidefly_caddy:2019"
-	caddyHealthWait = 30 * time.Second
 	containerHealth = 60 * time.Second
 )
 
@@ -39,7 +34,6 @@ type UpdateOutput struct {
 var componentImages = map[string]string{
 	componentPlane: "tidefly/tidefly-plane",
 	componentUI:    "tidefly/tidefly-ui",
-	componentCaddy: "tidefly/tidefly-caddy",
 }
 
 func containerName(component string) string {
@@ -52,8 +46,6 @@ func containerName(component string) string {
 		return "tidefly_backend"
 	case componentUI:
 		return "tidefly_ui"
-	case componentCaddy:
-		return "tidefly_caddy"
 	}
 	return ""
 }
@@ -91,7 +83,7 @@ func (h *Handler) updateSelf(ctx context.Context, _ *UpdateInput) (*UpdateOutput
 	}()
 
 	out := &UpdateOutput{}
-	out.Body.Message = "update initiated — manifest will restart shortly"
+	out.Body.Message = "update initiated — services will restart shortly"
 	out.Body.Components = names
 	return out, nil
 }
@@ -104,12 +96,11 @@ func (h *Handler) pullAndRestartAll(ctx context.Context, components []ComponentV
 		dockerclient.WithAPIVersionNegotiation(),
 	)
 	if err != nil {
-		h.log.Error("self_update", "docker client init failed", err)
 		return fmt.Errorf("docker client: %w", err)
 	}
-	h.log.Info("self_update", "docker client initialized")
-	defer func(cli *dockerclient.Client) { _ = cli.Close() }(cli)
+	defer func() { _ = cli.Close() }()
 
+	// Pull all images in parallel
 	var wg sync.WaitGroup
 	for _, c := range components {
 		img, ok := componentImages[c.Name]
@@ -126,7 +117,7 @@ func (h *Handler) pullAndRestartAll(ctx context.Context, components []ComponentV
 				h.publishFailed(err.Error())
 				return
 			}
-			defer func(rc io.ReadCloser) { _ = rc.Close() }(rc)
+			defer func() { _ = rc.Close() }()
 			dec := json.NewDecoder(rc)
 			for dec.More() {
 				var msg struct {
@@ -142,20 +133,8 @@ func (h *Handler) pullAndRestartAll(ctx context.Context, components []ComponentV
 	}
 	wg.Wait()
 
-	for _, c := range components {
-		if c.Name != componentCaddy {
-			continue
-		}
-		imageName := componentImages[componentCaddy] + ":latest"
-		if err := h.updateCaddy(ctx, cli, imageName); err != nil {
-			h.publishFailed(fmt.Sprintf("failed to update caddy: %s", err.Error()))
-			return err
-		}
-		h.publishProgress("restarted", "tidefly_caddy updated and running")
-	}
-
-	blueGreenOrder := []string{componentUI, componentPlane}
-	for _, name := range blueGreenOrder {
+	// Blue-green UI then Plane
+	for _, name := range []string{componentUI, componentPlane} {
 		var comp *ComponentVersion
 		for i := range components {
 			if components[i].Name == name {
@@ -174,17 +153,13 @@ func (h *Handler) pullAndRestartAll(ctx context.Context, components []ComponentV
 		if !ok {
 			continue
 		}
-		imageName := img + ":latest"
-
-		isSelf := name == componentPlane
-		if err := h.blueGreenUpdate(ctx, cli, cn, imageName, isSelf); err != nil {
+		if err := h.blueGreenUpdate(ctx, cli, cn, img+":latest", name == componentPlane); err != nil {
 			h.publishFailed(fmt.Sprintf("failed to update %s: %s", cn, err.Error()))
 			continue
 		}
 		h.publishProgress("restarted", cn+" updated with zero downtime")
 	}
 
-	// Invalidate version cache so frontend shows updated versions immediately
 	globalVersionCache.set(nil)
 
 	h.bus.Publish(eventbus.Event{
@@ -204,16 +179,12 @@ func (h *Handler) blueGreenUpdate(ctx context.Context, cli *dockerclient.Client,
 		return fmt.Errorf("inspect %s: %w", name, err)
 	}
 
-	// Save original port bindings to restore after update
 	originalPortBindings := info.HostConfig.PortBindings
-
 	_ = cli.ContainerRemove(ctx, greenName, dockercontainer.RemoveOptions{Force: true})
 
 	containerCfg := info.Config
 	containerCfg.Image = newImage
 	hostCfg := info.HostConfig
-
-	// Remove port bindings for green to avoid conflicts with old container
 	hostCfg.PortBindings = nil
 	hostCfg.PublishAllPorts = false
 
@@ -221,9 +192,7 @@ func (h *Handler) blueGreenUpdate(ctx context.Context, cli *dockerclient.Client,
 		EndpointsConfig: make(map[string]*dockernetwork.EndpointSettings),
 	}
 	for netName, endpoint := range info.NetworkSettings.Networks {
-		networkCfg.EndpointsConfig[netName] = &dockernetwork.EndpointSettings{
-			Aliases: endpoint.Aliases,
-		}
+		networkCfg.EndpointsConfig[netName] = &dockernetwork.EndpointSettings{Aliases: endpoint.Aliases}
 	}
 
 	created, err := cli.ContainerCreate(ctx, containerCfg, hostCfg, networkCfg, nil, greenName)
@@ -255,48 +224,32 @@ func (h *Handler) blueGreenUpdate(ctx context.Context, cli *dockerclient.Client,
 	}
 
 	if isSelf {
-		h.publishProgress("restarting", fmt.Sprintf("replacing %s with new version (process will restart)", name))
-		_ = cli.ContainerRename(ctx, created.ID, name)
-		_ = cli.ContainerStop(ctx, name+"_old_placeholder", dockercontainer.StopOptions{})
-
+		h.publishProgress("restarting", fmt.Sprintf("replacing %s (process will restart)", name))
 		oldTmp := name + "_old"
 		_ = cli.ContainerRename(ctx, name, oldTmp)
-
 		if err := cli.ContainerRename(ctx, created.ID, name); err != nil {
-			h.log.Warnw("self_update", "rename green failed, running under greenName", "error", err)
+			h.log.Warnw("self_update", "rename green failed", "error", err)
 		}
-
 		_ = cli.ContainerRemove(ctx, oldTmp, dockercontainer.RemoveOptions{Force: true})
 		return nil
 	}
 
-	h.publishProgress("restarting", fmt.Sprintf("stopping old %s", name))
 	_ = cli.ContainerStop(ctx, name, dockercontainer.StopOptions{Timeout: new(10)})
-	if err := cli.ContainerRemove(ctx, name, dockercontainer.RemoveOptions{Force: true}); err != nil {
-		h.log.Warnw("self_update", "remove old container failed", "container", name, "error", err)
-	}
+	_ = cli.ContainerRemove(ctx, name, dockercontainer.RemoveOptions{Force: true})
 
 	if err := cli.ContainerRename(ctx, created.ID, name); err != nil {
 		return fmt.Errorf("rename %s → %s: %w", greenName, name, err)
 	}
 
-	// Restore original port bindings by recreating the container
+	// Restore port bindings
 	if len(originalPortBindings) > 0 {
 		h.publishProgress("restarting", fmt.Sprintf("restoring port bindings for %s", name))
 		_ = cli.ContainerStop(ctx, name, dockercontainer.StopOptions{Timeout: new(5)})
 		_ = cli.ContainerRemove(ctx, name, dockercontainer.RemoveOptions{Force: true})
-
 		containerCfg.Image = newImage
 		hostCfg.PortBindings = originalPortBindings
-		hostCfg.PublishAllPorts = false
-
-		restored, err := cli.ContainerCreate(ctx, containerCfg, hostCfg, networkCfg, nil, name)
-		if err != nil {
-			h.log.Warnw("self_update", "restore port bindings failed", "error", err)
-		} else {
-			if err := cli.ContainerStart(ctx, restored.ID, dockercontainer.StartOptions{}); err != nil {
-				h.log.Warnw("self_update", "start with restored port bindings failed", "error", err)
-			}
+		if restored, err := cli.ContainerCreate(ctx, containerCfg, hostCfg, networkCfg, nil, name); err == nil {
+			_ = cli.ContainerStart(ctx, restored.ID, dockercontainer.StartOptions{})
 		}
 	}
 
@@ -340,143 +293,6 @@ func (h *Handler) waitContainerHealthy(ctx context.Context, cli *dockerclient.Cl
 		time.Sleep(2 * time.Second)
 	}
 	return fmt.Errorf("container not healthy after %s", timeout)
-}
-
-func (h *Handler) updateCaddy(ctx context.Context, cli *dockerclient.Client, newImage string) error {
-	h.publishProgress("restarting", "backing up Caddy config")
-	cfg, err := h.backupCaddyConfig(ctx)
-	if err != nil {
-		h.log.Warnw("self_update", "caddy config backup failed", "error", err)
-	}
-
-	h.publishProgress("restarting", "recreating tidefly_caddy")
-	if err := h.recreateContainer(ctx, cli, "tidefly_caddy", newImage); err != nil {
-		return fmt.Errorf("recreate caddy: %w", err)
-	}
-
-	h.publishProgress("restarting", "waiting for Caddy to be ready")
-	if err := h.waitCaddyHealthy(ctx, caddyHealthWait); err != nil {
-		return fmt.Errorf("caddy health wait: %w", err)
-	}
-
-	if cfg != nil {
-		h.publishProgress("restarting", "restoring Caddy config")
-		if err := h.restoreCaddyConfig(ctx, cfg); err != nil {
-			h.log.Warnw("self_update", "caddy config restore failed", "error", err)
-		}
-	}
-	return nil
-}
-
-func (h *Handler) backupCaddyConfig(ctx context.Context) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, caddyAdminURL+"/config/", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("caddy config backup: status %d", resp.StatusCode)
-	}
-	return io.ReadAll(resp.Body)
-}
-
-func (h *Handler) restoreCaddyConfig(ctx context.Context, cfg []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, caddyAdminURL+"/load", bytes.NewReader(cfg))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("caddy config restore: status %d", resp.StatusCode)
-	}
-	return nil
-}
-
-func (h *Handler) waitCaddyHealthy(ctx context.Context, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	client := &http.Client{Timeout: 2 * time.Second}
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, caddyAdminURL+"/", nil)
-		if err == nil {
-			resp, err := client.Do(req)
-			if err == nil {
-				_ = resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					return nil
-				}
-			}
-		}
-		time.Sleep(2 * time.Second)
-	}
-	return fmt.Errorf("caddy not ready after %s", timeout)
-}
-
-func (h *Handler) recreateContainer(ctx context.Context, cli *dockerclient.Client, containerName, newImage string) error {
-	info, err := cli.ContainerInspect(ctx, containerName)
-	if err != nil {
-		return fmt.Errorf("inspect %s: %w", containerName, err)
-	}
-
-	_ = cli.ContainerStop(ctx, containerName, dockercontainer.StopOptions{Timeout: new(10)})
-
-	if err := cli.ContainerRemove(ctx, containerName, dockercontainer.RemoveOptions{Force: true}); err != nil {
-		return fmt.Errorf("remove %s: %w", containerName, err)
-	}
-
-	containerCfg := info.Config
-	containerCfg.Image = newImage
-	hostCfg := info.HostConfig
-
-	networkCfg := &dockernetwork.NetworkingConfig{
-		EndpointsConfig: make(map[string]*dockernetwork.EndpointSettings),
-	}
-	for netName, endpoint := range info.NetworkSettings.Networks {
-		networkCfg.EndpointsConfig[netName] = &dockernetwork.EndpointSettings{
-			Aliases: endpoint.Aliases,
-		}
-	}
-
-	created, err := cli.ContainerCreate(ctx, containerCfg, hostCfg, networkCfg, nil, containerName)
-	if err != nil {
-		return fmt.Errorf("create %s: %w", containerName, err)
-	}
-
-	for netName, endpoint := range info.NetworkSettings.Networks {
-		if netName == hostCfg.NetworkMode.NetworkName() {
-			continue
-		}
-		if err := cli.NetworkConnect(ctx, endpoint.NetworkID, created.ID, &dockernetwork.EndpointSettings{
-			Aliases: endpoint.Aliases,
-		}); err != nil {
-			h.log.Warnw("self_update", "network connect failed", "network", netName, "error", err)
-		}
-	}
-
-	if err := cli.ContainerStart(ctx, created.ID, dockercontainer.StartOptions{}); err != nil {
-		return fmt.Errorf("start %s: %w", containerName, err)
-	}
-
-	go func() {
-		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		_, _ = cli.ImagesPrune(cleanCtx, dockerfilters.NewArgs(dockerfilters.Arg("dangling", "true")))
-	}()
-
-	return nil
 }
 
 func (h *Handler) publishProgress(step, message string) {

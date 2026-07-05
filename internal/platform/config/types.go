@@ -13,7 +13,7 @@ type Config struct {
 	Logger     LoggerConfig
 	LogWatcher LogWatcherConfig
 	Jobs       JobsConfig
-	Caddy      CaddyConfig
+	Traefik    TraefikConfig
 	Prometheus PrometheusConfig
 }
 
@@ -24,6 +24,7 @@ type AppConfig struct {
 	DocsEnabled   bool
 	EncryptionKey string
 	AgentGRPCPort string
+	InstanceURL   string
 }
 
 type DatabaseConfig struct {
@@ -60,14 +61,12 @@ type TemplatesConfig struct {
 	RepoURL string
 }
 
-type CaddyConfig struct {
-	Enabled     bool
-	AdminURL    string
-	BaseDomain  string
-	ACMEEmail   string
-	ACMEStaging bool
-	ForceHTTPS  bool
-	InternalTLS bool
+type TraefikConfig struct {
+	Enabled          bool
+	BaseDomain       string
+	ACMEEmail        string
+	ACMEStaging      bool
+	DashboardEnabled bool
 }
 
 type LoggerConfig struct {
