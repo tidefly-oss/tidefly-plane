@@ -36,7 +36,7 @@ func (h *Handler) register(ctx context.Context, input *registerInput) (*tokenOut
 		return nil, huma.Error500InternalServerError("registration failed")
 	}
 	if hc := middleware.HumaContextFrom(ctx); hc != nil {
-		setRefreshCookie(hc, tokens.RefreshToken)
+		h.setRefreshCookie(hc, tokens.RefreshToken)
 	}
 	return newTokenOutput(tokens.AccessToken), nil
 }
@@ -63,7 +63,7 @@ func (h *Handler) login(ctx context.Context, input *loginInput) (*tokenOutput, e
 		return nil, huma.Error500InternalServerError("login failed")
 	}
 	if hc := middleware.HumaContextFrom(ctx); hc != nil {
-		setRefreshCookie(hc, tokens.RefreshToken)
+		h.setRefreshCookie(hc, tokens.RefreshToken)
 	}
 	return newTokenOutput(tokens.AccessToken), nil
 }
@@ -81,10 +81,10 @@ func (h *Handler) refresh(ctx context.Context, _ *struct{}) (*tokenOutput, error
 	}
 	tokens, err := h.svc.Refresh(ctx, refreshToken)
 	if err != nil {
-		clearRefreshCookie(hc)
+		h.clearRefreshCookie(hc)
 		return nil, huma.Error401Unauthorized("invalid or expired refresh token")
 	}
-	setRefreshCookie(hc, tokens.RefreshToken)
+	h.setRefreshCookie(hc, tokens.RefreshToken)
 	return newTokenOutput(tokens.AccessToken), nil
 }
 
@@ -95,7 +95,7 @@ func (h *Handler) logout(ctx context.Context, _ *struct{}) (*struct{}, error) {
 		if token := getRefreshCookie(hc); token != "" {
 			_ = h.svc.Logout(ctx, token)
 		}
-		clearRefreshCookie(hc)
+		h.clearRefreshCookie(hc)
 	}
 	return &struct{}{}, nil
 }
@@ -106,7 +106,7 @@ func (h *Handler) logoutAll(ctx context.Context, _ *struct{}) (*struct{}, error)
 		return nil, huma.Error401Unauthorized("unauthorized")
 	}
 	if hc := middleware.HumaContextFrom(ctx); hc != nil {
-		clearRefreshCookie(hc)
+		h.clearRefreshCookie(hc)
 	}
 	_ = h.svc.LogoutAll(ctx, claims.UserID)
 	return &struct{}{}, nil

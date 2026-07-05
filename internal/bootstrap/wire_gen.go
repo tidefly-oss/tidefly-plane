@@ -33,7 +33,7 @@ func InitializeApp() (*App, func(), error) {
 	}
 	jwtService := ProvideJWTService(config)
 	tokenStore := ProvideTokenStore(db)
-	client := ProvideCaddyClient(config)
+	provider := ProvideTraefikProvider(config, db)
 	loader := ProvideTemplateLoader()
 	bus := ProvideEventBus()
 	service := ProvideNotificationService(db, bus)
@@ -47,7 +47,7 @@ func InitializeApp() (*App, func(), error) {
 	}
 	notifier := ProvideNotifier(db, logger)
 	registry := ProvideMetricsRegistry()
-	adapter := ProvideCaddyIngress(client)
+	adapter := ProvideTraefikIngress()
 	caService, err := ProvideCAService(config, db)
 	if err != nil {
 		cleanup3()
@@ -56,16 +56,16 @@ func InitializeApp() (*App, func(), error) {
 		return nil, nil, err
 	}
 	server := ProvideAgentServer(config, db, caService, bus)
-	agentClient := ProvideAgentClient(server)
+	client := ProvideAgentClient(server)
 	reconciler := ProvideReconciler(db, runtime, adapter, service, logger)
-	jobsServer, cleanup4, err := ProvideJobServer(config, pool, runtime, db, logger, service, notifier, registry, adapter, agentClient, reconciler, bus)
+	jobsServer, cleanup4, err := ProvideJobServer(config, pool, runtime, db, logger, service, notifier, registry, adapter, client, reconciler, bus)
 	if err != nil {
 		cleanup3()
 		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
-	app := NewApp(config, logger, runtime, db, jwtService, tokenStore, client, loader, service, gitService, webhookService, jobsServer, notifier, registry, caService, server, bus, adapter)
+	app := NewApp(config, logger, runtime, db, jwtService, tokenStore, provider, loader, service, gitService, webhookService, jobsServer, notifier, registry, caService, server, bus, adapter)
 	return app, func() {
 		cleanup4()
 		cleanup3()

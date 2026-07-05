@@ -25,7 +25,7 @@ type updateSettingsInput struct {
 		InstanceName                 *string `json:"instance_name,omitempty"`
 		InstanceURL                  *string `json:"instance_url,omitempty"`
 		RegistrationMode             *string `json:"registration_mode,omitempty"`
-		CaddyBaseDomain              *string `json:"caddy_base_domain,omitempty"`
+		TraefikBaseDomain            *string `json:"traefik_base_domain,omitempty"`
 		SMTPHost                     *string `json:"smtp_host,omitempty"`
 		SMTPPort                     *int    `json:"smtp_port,omitempty"`
 		SMTPUsername                 *string `json:"smtp_username,omitempty"`
@@ -40,6 +40,7 @@ type updateSettingsInput struct {
 		NotifyOnContainerDown        *bool   `json:"notify_on_container_down,omitempty"`
 		NotifyOnWebhookFail          *bool   `json:"notify_on_webhook_fail,omitempty"`
 		APIDocsEnabled               *bool   `json:"api_docs_enabled,omitempty"`
+		TraefikDashboardEnabled      *bool   `json:"traefik_dashboard_enabled,omitempty"`
 	}
 }
 
@@ -52,7 +53,7 @@ func (h *Handler) updateSettings(ctx context.Context, input *updateSettingsInput
 		InstanceName:                 input.Body.InstanceName,
 		InstanceURL:                  input.Body.InstanceURL,
 		RegistrationMode:             input.Body.RegistrationMode,
-		CaddyBaseDomain:              input.Body.CaddyBaseDomain,
+		TraefikBaseDomain:            input.Body.TraefikBaseDomain,
 		SMTPHost:                     input.Body.SMTPHost,
 		SMTPPort:                     input.Body.SMTPPort,
 		SMTPUsername:                 input.Body.SMTPUsername,
@@ -67,6 +68,7 @@ func (h *Handler) updateSettings(ctx context.Context, input *updateSettingsInput
 		NotifyOnContainerDown:        input.Body.NotifyOnContainerDown,
 		NotifyOnWebhookFail:          input.Body.NotifyOnWebhookFail,
 		APIDocsEnabled:               input.Body.APIDocsEnabled,
+		TraefikDashboardEnabled:      input.Body.TraefikDashboardEnabled,
 	})
 	h.log.Audit(ctx, logger.AuditEntry{
 		Action:  logger.AuditAdminSettingsUpdate,

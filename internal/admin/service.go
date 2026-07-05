@@ -5,7 +5,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/tidefly-oss/tidefly-plane/internal/auth"
-	caddysvc "github.com/tidefly-oss/tidefly-plane/internal/infra/caddy"
 	"github.com/tidefly-oss/tidefly-plane/internal/models"
 )
 
@@ -121,7 +120,7 @@ type SettingsUpdateInput struct {
 	InstanceName                 *string
 	InstanceURL                  *string
 	RegistrationMode             *string
-	CaddyBaseDomain              *string
+	TraefikBaseDomain            *string
 	SMTPHost                     *string
 	SMTPPort                     *int
 	SMTPUsername                 *string
@@ -136,15 +135,15 @@ type SettingsUpdateInput struct {
 	NotifyOnContainerDown        *bool
 	NotifyOnWebhookFail          *bool
 	APIDocsEnabled               *bool
+	TraefikDashboardEnabled      *bool
 }
 
 type SettingsService struct {
 	store *Store
-	caddy *caddysvc.Client
 }
 
-func NewSettingsService(store *Store, caddy *caddysvc.Client) *SettingsService {
-	return &SettingsService{store: store, caddy: caddy}
+func NewSettingsService(store *Store) *SettingsService {
+	return &SettingsService{store: store}
 }
 
 func (s *SettingsService) Get() (models.SystemSettings, error) {
@@ -160,7 +159,7 @@ func (s *SettingsService) Update(input SettingsUpdateInput) (models.SystemSettin
 	applyIfSet(&settings.InstanceName, input.InstanceName)
 	applyIfSet(&settings.InstanceURL, input.InstanceURL)
 	applyIfSet(&settings.RegistrationMode, input.RegistrationMode)
-	applyIfSet(&settings.CaddyBaseDomain, input.CaddyBaseDomain)
+	applyIfSet(&settings.TraefikBaseDomain, input.TraefikBaseDomain)
 	applyIfSet(&settings.SMTPHost, input.SMTPHost)
 	applyIfSet(&settings.SMTPPort, input.SMTPPort)
 	applyIfSet(&settings.SMTPUsername, input.SMTPUsername)
@@ -175,12 +174,10 @@ func (s *SettingsService) Update(input SettingsUpdateInput) (models.SystemSettin
 	applyIfSet(&settings.NotifyOnContainerDown, input.NotifyOnContainerDown)
 	applyIfSet(&settings.NotifyOnWebhookFail, input.NotifyOnWebhookFail)
 	applyIfSet(&settings.APIDocsEnabled, input.APIDocsEnabled)
+	applyIfSet(&settings.TraefikDashboardEnabled, input.TraefikDashboardEnabled)
 
 	if err := s.store.SaveSettings(&settings); err != nil {
 		return models.SystemSettings{}, fmt.Errorf("update settings: %w", err)
-	}
-	if input.CaddyBaseDomain != nil && s.caddy != nil {
-		s.caddy.SetBaseDomain(*input.CaddyBaseDomain)
 	}
 	return settings, nil
 }

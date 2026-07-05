@@ -16,11 +16,9 @@ func Load() (*Config, error) {
 	setJobsDefaults()
 	setLogwatcherDefaults()
 	setLoggingDefaults()
-	setRedisDefaults()
 	setRuntimeDefaults()
 	setSMTPDefaults()
-	setTemplatesDefaults()
-	setCaddyDefaults()
+	setTraefikDefaults()
 	cfg := parse()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -55,6 +53,7 @@ func parse() *Config {
 			DocsEnabled:   viper.GetBool("API_DOCS_ENABLED"),
 			EncryptionKey: viper.GetString("TIDEFLY_ENCRYPTION_KEY"),
 			AgentGRPCPort: viper.GetString("AGENT_GRPC_PORT"),
+			InstanceURL:   viper.GetString("INSTANCE_URL"),
 		},
 		Database: DatabaseConfig{
 			URL: viper.GetString("DATABASE_URL"),
@@ -81,7 +80,7 @@ func parse() *Config {
 			SocketPath: resolveRuntimeSocket(
 				viper.GetString("RUNTIME_TYPE"),
 				viper.GetString("RUNTIME_SOCKET"),
-				viper.GetString("PODMAN_SOCKET"),
+				viper.GetString("PODMAN_SOCK"),
 				viper.GetString("DOCKER_SOCK"),
 			),
 		},
@@ -114,14 +113,12 @@ func parse() *Config {
 			HealthCheckCron:           viper.GetString("JOBS_HEALTH_CHECK_CRON"),
 			Concurrency:               viper.GetInt("JOBS_CONCURRENCY"),
 		},
-		Caddy: CaddyConfig{
-			Enabled:     viper.GetBool("CADDY_ENABLED"),
-			AdminURL:    viper.GetString("CADDY_ADMIN_URL"),
-			BaseDomain:  viper.GetString("CADDY_BASE_DOMAIN"),
-			ACMEEmail:   viper.GetString("CADDY_ACME_EMAIL"),
-			ACMEStaging: viper.GetBool("CADDY_ACME_STAGING"),
-			ForceHTTPS:  viper.GetBool("CADDY_FORCE_HTTPS"),
-			InternalTLS: viper.GetBool("CADDY_INTERNAL_TLS"),
+		Traefik: TraefikConfig{
+			Enabled:          viper.GetBool("TRAEFIK_ENABLED"),
+			BaseDomain:       viper.GetString("TRAEFIK_BASE_DOMAIN"),
+			ACMEEmail:        viper.GetString("TRAEFIK_ACME_EMAIL"),
+			ACMEStaging:      viper.GetBool("TRAEFIK_ACME_STAGING"),
+			DashboardEnabled: viper.GetBool("TRAEFIK_DASHBOARD_ENABLED"),
 		},
 		Prometheus: PrometheusConfig{
 			URL: viper.GetString("PROMETHEUS_URL"),
@@ -146,15 +143,12 @@ func (c *Config) Validate() error {
 	if c.Runtime.SocketPath == "" {
 		errs = append(errs, "DOCKER_SOCK (or RUNTIME_SOCKET / PODMAN_SOCKET) is required")
 	}
-	if c.Caddy.Enabled {
-		if c.Caddy.AdminURL == "" {
-			errs = append(errs, "CADDY_ADMIN_URL is required when CADDY_ENABLED=true")
+	if c.Traefik.Enabled {
+		if c.Traefik.BaseDomain == "" {
+			errs = append(errs, "TRAEFIK_BASE_DOMAIN is required when TRAEFIK_ENABLED=true")
 		}
-		if c.Caddy.BaseDomain == "" {
-			errs = append(errs, "CADDY_BASE_DOMAIN is required when CADDY_ENABLED=true")
-		}
-		if c.Caddy.ACMEEmail == "" && !c.IsDevelopment() {
-			errs = append(errs, "CADDY_ACME_EMAIL is required when CADDY_ENABLED=true in production")
+		if c.Traefik.ACMEEmail == "" && !c.IsDevelopment() {
+			errs = append(errs, "TRAEFIK_ACME_EMAIL is required when TRAEFIK_ENABLED=true in production")
 		}
 	}
 	if !c.IsDevelopment() {

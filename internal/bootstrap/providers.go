@@ -14,13 +14,13 @@ import (
 	"github.com/tidefly-oss/tidefly-plane/internal/agent"
 	"github.com/tidefly-oss/tidefly-plane/internal/auth"
 	"github.com/tidefly-oss/tidefly-plane/internal/git"
-	caddysvc "github.com/tidefly-oss/tidefly-plane/internal/infra/caddy"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/database"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/ingress"
-	caddyingress "github.com/tidefly-oss/tidefly-plane/internal/infra/ingress/caddy"
+	traefikingress "github.com/tidefly-oss/tidefly-plane/internal/infra/ingress/traefik"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime/docker"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime/podman"
+	traefikprovider "github.com/tidefly-oss/tidefly-plane/internal/infra/traefik"
 	"github.com/tidefly-oss/tidefly-plane/internal/jobs"
 	"github.com/tidefly-oss/tidefly-plane/internal/notification"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/ca"
@@ -41,8 +41,8 @@ var ProviderSet = wire.NewSet(
 	ProvideRuntime,
 	ProvideJWTService,
 	ProvideTokenStore,
-	ProvideCaddyClient,
-	ProvideCaddyIngress,
+	ProvideTraefikProvider,
+	ProvideTraefikIngress,
 	ProvideTemplateLoader,
 	ProvideNotificationService,
 	ProvideNotifier,
@@ -92,8 +92,6 @@ func ProvideDatabase(cfg *config.Config, log *applogger.Logger) (*gorm.DB, func(
 	return db, func() {}, nil
 }
 
-// ProvidePgxPool creates a pgxpool from the same DATABASE_URL.
-// River uses pgx directly (not GORM) for its job queue tables.
 func ProvidePgxPool(cfg *config.Config) (*pgxpool.Pool, func(), error) {
 	pool, err := pgxpool.New(context.Background(), cfg.Database.URL)
 	if err != nil {
@@ -113,7 +111,6 @@ func ProvideRuntime(cfg *config.Config, db *gorm.DB) (runtime.Runtime, error) {
 	case runtime.RuntimePodman:
 		return podman.New(cfg.Runtime.SocketPath, db)
 	default:
-		// Auto-detect: try Docker first, then Podman
 		if d, err := docker.New(cfg.Runtime.SocketPath, db); err == nil {
 			if err := d.Ping(context.Background()); err == nil {
 				return d, nil
@@ -132,24 +129,16 @@ func ProvideJWTService(cfg *config.Config) *auth.JWTService {
 	return auth.NewJWTService(cfg.Auth.JWTSecret)
 }
 
-// ProvideTokenStore now uses the DB instead of Redis for token storage.
-// auth.TokenStore must accept *gorm.DB — update that struct if needed.
 func ProvideTokenStore(db *gorm.DB) *auth.TokenStore {
 	return auth.NewTokenStore(db)
 }
 
-func ProvideCaddyClient(cfg *config.Config) *caddysvc.Client {
-	if !cfg.Caddy.Enabled {
-		return nil
-	}
-	return caddysvc.New(cfg.Caddy)
+func ProvideTraefikProvider(cfg *config.Config, db *gorm.DB) *traefikprovider.Provider {
+	return traefikprovider.NewProvider(db, cfg.Traefik, cfg.IsDevelopment())
 }
 
-func ProvideCaddyIngress(caddy *caddysvc.Client) ingress.Adapter {
-	if caddy == nil {
-		return &noopIngressAdapter{}
-	}
-	return caddyingress.New(caddy)
+func ProvideTraefikIngress() ingress.Adapter {
+	return traefikingress.NewAdapter()
 }
 
 func ProvideTemplateLoader() *template.Loader {
@@ -249,13 +238,3 @@ func ProvideAgentServer(cfg *config.Config, db *gorm.DB, caService *ca.Service, 
 func ProvideAgentClient(srv *agent.Server) *agent.Client {
 	return agent.NewClient(srv.Registry())
 }
-
-// ── noopIngressAdapter ────────────────────────────────────────────────────────
-
-type noopIngressAdapter struct{}
-
-func (n *noopIngressAdapter) AddRoute(_ context.Context, _ ingress.Route) error       { return nil }
-func (n *noopIngressAdapter) RemoveRoute(_ context.Context, _ string) error           { return nil }
-func (n *noopIngressAdapter) UpdateRoute(_ context.Context, _ ingress.Route) error    { return nil }
-func (n *noopIngressAdapter) AddTCPRoute(_ context.Context, _ ingress.TCPRoute) error { return nil }
-func (n *noopIngressAdapter) RemoveTCPRoute(_ context.Context, _ string) error        { return nil }

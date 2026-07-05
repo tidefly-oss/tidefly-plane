@@ -9,6 +9,7 @@ func setAppDefaults() {
 	viper.SetDefault("API_DOCS_ENABLED", false)
 	viper.SetDefault("TIDEFLY_ENCRYPTION_KEY", "")
 	viper.SetDefault("AGENT_GRPC_PORT", 7443)
+	viper.SetDefault("INSTANCE_URL", "")
 }
 
 func setDatabaseDefaults() {
@@ -18,13 +19,6 @@ func setDatabaseDefaults() {
 	viper.SetDefault("POSTGRES_DB", "tidefly-plane")
 }
 
-func setRedisDefaults() {
-	viper.SetDefault("REDIS_URL", "")
-	viper.SetDefault("REDIS_ADDR", "127.0.0.1:6379")
-	viper.SetDefault("REDIS_USER", "tidefly-plane")
-	viper.SetDefault("REDIS_PASSWORD", "")
-}
-
 func setRuntimeDefaults() {
 	viper.SetDefault("RUNTIME_TYPE", "docker")
 	viper.SetDefault("RUNTIME_SOCKET", "")
@@ -32,14 +26,12 @@ func setRuntimeDefaults() {
 	viper.SetDefault("PODMAN_SOCK", "/run/user/1000/podman/podman.sock")
 }
 
-func setCaddyDefaults() {
-	viper.SetDefault("CADDY_ENABLED", true)
-	viper.SetDefault("CADDY_ADMIN_URL", "http://caddy:2019")
-	viper.SetDefault("CADDY_BASE_DOMAIN", "")
-	viper.SetDefault("CADDY_ACME_EMAIL", "")
-	viper.SetDefault("CADDY_ACME_STAGING", false)
-	viper.SetDefault("CADDY_FORCE_HTTPS", true)
-	viper.SetDefault("CADDY_INTERNAL_TLS", true)
+func setTraefikDefaults() {
+	viper.SetDefault("TRAEFIK_ENABLED", true)
+	viper.SetDefault("TRAEFIK_BASE_DOMAIN", "")
+	viper.SetDefault("TRAEFIK_ACME_EMAIL", "")
+	viper.SetDefault("TRAEFIK_ACME_STAGING", false)
+	viper.SetDefault("TRAEFIK_DASHBOARD_ENABLED", true)
 }
 
 func setSMTPDefaults() {
@@ -79,9 +71,4 @@ func setJobsDefaults() {
 	viper.SetDefault("JOBS_METRICS_RETENTION_DAYS", 30)
 	viper.SetDefault("JOBS_HEALTH_CHECK_CRON", "*/5 * * * *")
 	viper.SetDefault("JOBS_CONCURRENCY", 5)
-}
-
-func setTemplatesDefaults() {
-	viper.SetDefault("TEMPLATES_DIR", "/etc/tidefly-plane/templates")
-	viper.SetDefault("TEMPLATES_REPO", "https://github.com/tidefly-oss/tidefly-templates")
 }
