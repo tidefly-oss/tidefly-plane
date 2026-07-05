@@ -224,13 +224,18 @@ func (h *Handler) blueGreenUpdate(ctx context.Context, cli *dockerclient.Client,
 	}
 
 	if isSelf {
-		h.publishProgress("restarting", fmt.Sprintf("replacing %s (process will restart)", name))
-		oldTmp := name + "_old"
-		_ = cli.ContainerRename(ctx, name, oldTmp)
-		if err := cli.ContainerRename(ctx, created.ID, name); err != nil {
-			h.log.Warnw("self_update", "rename green failed", "error", err)
+		// We cannot safely finish this swap from inside our own process:
+		// restoring port bindings on the final container requires stopping
+		// the currently running container — which kills the process
+		// executing this very code before it can do anything else. Hand off
+		// the remaining steps (stop old, recreate green under the final
+		// name with restored ports, start) to a short-lived companion
+		// updater container instead.
+		if err := h.spawnSelfUpdateHelper(ctx, cli, name, greenName, newImage, originalPortBindings); err != nil {
+			_ = cli.ContainerStop(ctx, created.ID, dockercontainer.StopOptions{})
+			_ = cli.ContainerRemove(ctx, created.ID, dockercontainer.RemoveOptions{Force: true})
+			return fmt.Errorf("spawn self-update helper: %w", err)
 		}
-		_ = cli.ContainerRemove(ctx, oldTmp, dockercontainer.RemoveOptions{Force: true})
 		return nil
 	}
 
