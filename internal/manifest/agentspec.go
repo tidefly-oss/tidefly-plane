@@ -93,7 +93,7 @@ func RequestFromResources(r *ResourceSpec) (cpuCores, memMB float64) {
 		cpuCores = cores
 	}
 	if bytes, ok := parseMemoryBytes(r.Memory); ok {
-		memMB = bytes / (1024 * 1024)
+		memMB = float64(bytes) / (1024 * 1024)
 	}
 	return cpuCores, memMB
 }

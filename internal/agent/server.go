@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tidefly-oss/tidefly-plane/internal/agent/proto"
+	proto "github.com/tidefly-oss/tidefly-plane/internal/agent/proto"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/ca"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/eventbus"
 	"google.golang.org/grpc"

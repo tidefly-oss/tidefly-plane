@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tidefly-oss/tidefly-plane/internal/agent/proto"
+	proto "github.com/tidefly-oss/tidefly-plane/internal/agent/proto"
 	"google.golang.org/grpc/keepalive"
 )
 
