@@ -169,9 +169,24 @@ func (p *Provider) Generate(ctx context.Context) (*TraefikConfig, error) {
 		routerID := sanitize(svc.Name)
 		serviceID := routerID + "-svc"
 
-		upstream := fmt.Sprintf("http://%s:%d", svc.Name, expose.Port)
-		if expose.Port == 0 {
-			upstream = fmt.Sprintf("http://%s", svc.Name)
+		var upstream string
+		if svc.WorkerID != "" {
+			// Worker-hosted: Traefik can't resolve the container by Docker
+			// network name across hosts, so route to the worker's
+			// last-known IP + the dynamically assigned host port instead.
+			var worker models.WorkerNode
+			if err := p.db.WithContext(ctx).First(&worker, "id = ?", svc.WorkerID).Error; err != nil {
+				continue // worker vanished (revoked/deleted) — skip route until reconciler catches up
+			}
+			if worker.LastSeenIP == "" || svc.AssignedPort == 0 {
+				continue // not deployed/reachable yet — reconciler will fill this in shortly
+			}
+			upstream = fmt.Sprintf("http://%s:%d", worker.LastSeenIP, svc.AssignedPort)
+		} else {
+			upstream = fmt.Sprintf("http://%s:%d", svc.Name, expose.Port)
+			if expose.Port == 0 {
+				upstream = fmt.Sprintf("http://%s", svc.Name)
+			}
 		}
 
 		cfg.HTTP.Routers[routerID] = Router{

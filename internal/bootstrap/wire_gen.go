@@ -57,15 +57,16 @@ func InitializeApp() (*App, func(), error) {
 	}
 	server := ProvideAgentServer(config, db, caService, bus)
 	client := ProvideAgentClient(server)
-	reconciler := ProvideReconciler(db, runtime, adapter, service, logger)
-	jobsServer, cleanup4, err := ProvideJobServer(config, pool, runtime, db, logger, service, notifier, registry, adapter, client, reconciler, bus)
+	scheduler := ProvideScheduler(db)
+	reconciler := ProvideReconciler(db, runtime, adapter, service, logger, client)
+	jobsServer, cleanup4, err := ProvideJobServer(config, pool, runtime, db, logger, service, notifier, registry, adapter, client, scheduler, reconciler, bus)
 	if err != nil {
 		cleanup3()
 		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
-	app := NewApp(config, logger, runtime, db, jwtService, tokenStore, provider, loader, service, gitService, webhookService, jobsServer, notifier, registry, caService, server, bus, adapter)
+	app := NewApp(config, logger, runtime, db, jwtService, tokenStore, provider, loader, service, gitService, webhookService, jobsServer, notifier, registry, caService, server, client, bus, adapter)
 	return app, func() {
 		cleanup4()
 		cleanup3()

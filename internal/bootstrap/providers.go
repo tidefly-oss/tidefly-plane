@@ -9,6 +9,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivermigrate"
 	"github.com/tidefly-oss/tidefly-plane/internal/reconciler"
+	"github.com/tidefly-oss/tidefly-plane/internal/scheduler"
 	"gorm.io/gorm"
 
 	"github.com/tidefly-oss/tidefly-plane/internal/agent"
@@ -55,6 +56,7 @@ var ProviderSet = wire.NewSet(
 	ProvideCAService,
 	ProvideAgentServer,
 	ProvideAgentClient,
+	ProvideScheduler,
 	NewApp,
 )
 
@@ -175,8 +177,13 @@ func ProvideReconciler(
 	ing ingress.Adapter,
 	notifSvc *notification.Service,
 	log *applogger.Logger,
+	agentClient *agent.Client,
 ) *reconciler.Reconciler {
-	return reconciler.New(db, rt, ing, notifSvc, log)
+	return reconciler.New(db, rt, ing, notifSvc, log, agentClient)
+}
+
+func ProvideScheduler(db *gorm.DB) *scheduler.Scheduler {
+	return scheduler.New(db)
 }
 
 func ProvideJobServer(
@@ -190,6 +197,7 @@ func ProvideJobServer(
 	metricsReg *metrics.Registry,
 	ingressAdapter ingress.Adapter,
 	agentClient *agent.Client,
+	sched *scheduler.Scheduler,
 	rec *reconciler.Reconciler,
 	bus *eventbus.Bus,
 ) (*jobs.Server, func(), error) {
@@ -212,7 +220,7 @@ func ProvideJobServer(
 		return nil, nil, fmt.Errorf("river migrate: %w", err)
 	}
 
-	srv, err := jobs.NewServer(pool, cfg.Jobs, rt, db, log, notifSvc, notifier, metricsReg, ingressAdapter, agentClient, rec, bus)
+	srv, err := jobs.NewServer(pool, cfg.Jobs, rt, db, log, notifSvc, notifier, metricsReg, ingressAdapter, agentClient, sched, rec, bus)
 	if err != nil {
 		return nil, nil, err
 	}

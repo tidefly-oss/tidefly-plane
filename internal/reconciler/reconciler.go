@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/tidefly-oss/tidefly-plane/internal/agent"
+	agentpb "github.com/tidefly-oss/tidefly-plane/internal/agent/proto"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/ingress"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime"
 	"github.com/tidefly-oss/tidefly-plane/internal/manifest"
@@ -46,11 +48,12 @@ type Delta struct {
 // Every 30s it compares desired state (ManifestJSON) against
 // actual state (running containers) and acts on any delta.
 type Reconciler struct {
-	db      *gorm.DB
-	rt      runtime.Runtime
-	ingress ingress.Adapter
-	notif   *notification.Service
-	log     *applogger.Logger
+	db          *gorm.DB
+	rt          runtime.Runtime
+	ingress     ingress.Adapter
+	notif       *notification.Service
+	log         *applogger.Logger
+	agentClient *agent.Client
 }
 
 func New(
@@ -59,8 +62,9 @@ func New(
 	ing ingress.Adapter,
 	notif *notification.Service,
 	log *applogger.Logger,
+	agentClient *agent.Client,
 ) *Reconciler {
-	return &Reconciler{db: db, rt: rt, ingress: ing, notif: notif, log: log}
+	return &Reconciler{db: db, rt: rt, ingress: ing, notif: notif, log: log, agentClient: agentClient}
 }
 
 // Run starts the reconcile loop — blocks until ctx canceled.
@@ -96,6 +100,23 @@ func (r *Reconciler) reconcileAll(ctx context.Context) {
 		return
 	}
 
+	var local, remote []*models.Service
+	for i := range services {
+		if services[i].WorkerID == "" {
+			local = append(local, &services[i])
+		} else {
+			remote = append(remote, &services[i])
+		}
+	}
+
+	r.reconcileLocal(ctx, local)
+	r.reconcileRemote(ctx, remote)
+}
+
+func (r *Reconciler) reconcileLocal(ctx context.Context, services []*models.Service) {
+	if len(services) == 0 {
+		return
+	}
 	containers, err := r.rt.ListContainers(ctx, true)
 	if err != nil {
 		r.log.Error("reconciler", "list containers failed", err)
@@ -103,12 +124,44 @@ func (r *Reconciler) reconcileAll(ctx context.Context) {
 	}
 	byService := indexByService(containers)
 
-	for i := range services {
-		svc := &services[i]
-		if svc.WorkerID != "" {
+	for _, svc := range services {
+		r.reconcileOne(ctx, svc, byService)
+	}
+}
+
+// reconcileRemote reconciles worker-hosted services. Grouped by worker so
+// each connected worker is queried for its container list at most once per
+// tick, regardless of how many services it hosts.
+func (r *Reconciler) reconcileRemote(ctx context.Context, services []*models.Service) {
+	if len(services) == 0 {
+		return
+	}
+	byWorker := make(map[string][]*models.Service)
+	for _, svc := range services {
+		byWorker[svc.WorkerID] = append(byWorker[svc.WorkerID], svc)
+	}
+
+	for workerID, svcs := range byWorker {
+		if !r.agentClient.IsConnected(workerID) {
+			// Worker is offline — nothing we can do this tick. Not marked
+			// failed: a disconnected worker reconnecting on its own is the
+			// common case (network blip, agent restart), and the services
+			// on it are very likely still running fine. We just can't
+			// verify or act on them until it's back.
+			r.log.Info("reconciler", fmt.Sprintf("worker %s not connected — skipping %d service(s) this tick", workerID, len(svcs)))
 			continue
 		}
-		r.reconcileOne(ctx, svc, byService)
+
+		containers, err := r.agentClient.ListContainers(ctx, workerID)
+		if err != nil {
+			r.log.Error("reconciler", fmt.Sprintf("list containers on worker %s failed", workerID), err)
+			continue
+		}
+		byService := indexByServiceRemote(containers)
+
+		for _, svc := range svcs {
+			r.reconcileOneRemote(ctx, workerID, svc, byService)
+		}
 	}
 }
 
@@ -147,6 +200,97 @@ func (r *Reconciler) reconcileOne(ctx context.Context, svc *models.Service, bySe
 	case ActionRedeploy:
 		r.redeploy(ctx, svc, resolved)
 	}
+}
+
+func (r *Reconciler) reconcileOneRemote(ctx context.Context, workerID string, svc *models.Service, byService map[string][]*agentpb.Container) {
+	if svc.ManifestJSON == "" {
+		return
+	}
+	var raw manifest.ServiceManifest
+	if err := json.Unmarshal([]byte(svc.ManifestJSON), &raw); err != nil {
+		r.log.Error("reconciler", fmt.Sprintf("unmarshal manifest for %q", svc.Name), err)
+		return
+	}
+	resolved, err := manifest.Resolve(&raw)
+	if err != nil {
+		r.log.Error("reconciler", fmt.Sprintf("resolve manifest for %q", svc.Name), err)
+		return
+	}
+
+	actual := byService[svc.Name]
+	delta := r.diffRemote(svc, resolved, actual)
+	if delta.Action == ActionNoop {
+		return
+	}
+
+	r.log.Info("reconciler", fmt.Sprintf("[worker=%s] service=%q action=%s reason=%s", workerID, svc.Name, delta.Action, delta.Reason))
+
+	switch delta.Action {
+	case ActionHeal:
+		r.healRemote(ctx, workerID, svc, resolved)
+	case ActionScaleUp, ActionScaleDown:
+		// Both directions go through the same autoscale command — the
+		// worker/agent side decides whether to add or remove replicas
+		// based on current vs target.
+		r.autoscaleRemote(ctx, workerID, svc, resolved, len(actual))
+	case ActionUpdate:
+		r.updateRemote(ctx, workerID, svc, resolved)
+	case ActionRedeploy:
+		r.healRemote(ctx, workerID, svc, resolved) // worker has no separate "redeploy" concept — heal covers it
+	}
+}
+
+// diffRemote mirrors diff() but reads replica counts from agentpb.Container
+// state instead of runtime.Container — otherwise identical logic (no
+// running containers → heal, image drift → update, replica mismatch →
+// scale). Kept as a separate function rather than a generic one to avoid
+// forcing a shared abstraction over two structurally different container
+// types for what's currently a handful of field reads.
+func (r *Reconciler) diffRemote(svc *models.Service, resolved *manifest.ResolvedManifest, actual []*agentpb.Container) Delta {
+	base := Delta{ServiceID: svc.ID.String(), ServiceName: svc.Name}
+
+	desiredReplicas := resolved.Scaling.Replicas
+	if desiredReplicas < 1 {
+		desiredReplicas = 1
+	}
+
+	running := countRunningRemote(actual)
+
+	if running == 0 {
+		return Delta{Action: ActionHeal, Reason: "no running containers", ServiceID: base.ServiceID, ServiceName: base.ServiceName}
+	}
+
+	if svc.HasImageDrift() {
+		return Delta{
+			Action:      ActionUpdate,
+			Reason:      fmt.Sprintf("image digest changed (%s → %s)", shortDigest(svc.DeployedDigest), shortDigest(svc.RemoteDigest)),
+			ServiceID:   base.ServiceID,
+			ServiceName: base.ServiceName,
+		}
+	}
+
+	if running < desiredReplicas {
+		return Delta{
+			Action:      ActionScaleUp,
+			Reason:      fmt.Sprintf("replicas %d < desired %d", running, desiredReplicas),
+			ServiceID:   base.ServiceID,
+			ServiceName: base.ServiceName,
+		}
+	}
+	if running > desiredReplicas {
+		return Delta{
+			Action:      ActionScaleDown,
+			Reason:      fmt.Sprintf("replicas %d > desired %d", running, desiredReplicas),
+			ServiceID:   base.ServiceID,
+			ServiceName: base.ServiceName,
+		}
+	}
+
+	if svc.Status == models.ServiceStatusDeploying && time.Since(svc.UpdatedAt) > stuckDeployAfter {
+		return Delta{Action: ActionHeal, Reason: "stuck deploying >10m", ServiceID: base.ServiceID, ServiceName: base.ServiceName}
+	}
+
+	return Delta{Action: ActionNoop, ServiceID: base.ServiceID, ServiceName: base.ServiceName}
 }
 
 func (r *Reconciler) diff(svc *models.Service, resolved *manifest.ResolvedManifest, actual []runtime.Container) Delta {
@@ -337,6 +481,29 @@ func indexByService(containers []runtime.Container) map[string][]runtime.Contain
 		}
 	}
 	return m
+}
+
+// indexByServiceRemote is the worker-hosted counterpart of indexByService —
+// same grouping, but over agentpb.Container (what the agent reports)
+// instead of runtime.Container (what the local Docker/Podman client reports).
+func indexByServiceRemote(containers []*agentpb.Container) map[string][]*agentpb.Container {
+	m := make(map[string][]*agentpb.Container)
+	for _, ct := range containers {
+		if name := ct.Labels["tidefly.service_name"]; name != "" {
+			m[name] = append(m[name], ct)
+		}
+	}
+	return m
+}
+
+func countRunningRemote(containers []*agentpb.Container) int {
+	n := 0
+	for _, ct := range containers {
+		if ct.State == "running" {
+			n++
+		}
+	}
+	return n
 }
 
 func countRunning(containers []runtime.Container) int {

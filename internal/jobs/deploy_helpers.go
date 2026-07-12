@@ -18,15 +18,20 @@ import (
 func deployBlueGreen(ctx context.Context, h *ServiceWorkers, svc *models.Service, resolved *manifest.ResolvedManifest) error {
 	// Remote worker path
 	if svc.WorkerID != "" && h.agentClient != nil && h.agentClient.IsConnected(svc.WorkerID) {
-		deployCmd := resolvedToDeployCmd(svc, resolved)
-		if err := h.agentClient.SendBlueGreen(
+		deployCmd := manifest.ToCmdDeploy(svc, resolved, 0)
+		res, err := h.agentClient.SendBlueGreen(
 			ctx, svc.WorkerID, svc.Name, svc.ActiveSlotName,
 			resolved.Expose.Domain, int32(resolved.Expose.Port), resolved.Expose.TLS, deployCmd,
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("worker blue-green deploy: %w", err)
 		}
 		newSlot := nextSlot(svc.ActiveSlotName)
-		h.db.Model(svc).Update("active_slot", newSlot)
+		updates := map[string]any{"active_slot": newSlot}
+		if res != nil && res.AssignedPort > 0 {
+			updates["assigned_port"] = res.AssignedPort
+		}
+		h.db.Model(svc).Updates(updates)
 		h.log.Info("jobs", fmt.Sprintf("blue-green: worker deploy complete for %q slot=%s", svc.Name, newSlot))
 		return nil
 	}

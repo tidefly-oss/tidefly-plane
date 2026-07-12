@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PROTO_DIR="internal/api/v1/proto/agent"
-OUT_DIR="internal/api/v1/proto/agent"
+PROTO_DIR="internal/agent/proto/"
+OUT_DIR="internal/agent/proto/"
 
 mkdir -p "$OUT_DIR"
 

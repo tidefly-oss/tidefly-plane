@@ -54,6 +54,7 @@ type App struct {
 	metrics         *metrics.Registry
 	caService       *ca.Service
 	agentSrv        *agent.Server
+	agentClient     *agent.Client
 	bus             *eventbus.Bus
 	ingress         ingress.Adapter
 	reconciler      *reconciler.Reconciler
@@ -76,6 +77,7 @@ func NewApp(
 	metricsReg *metrics.Registry,
 	caService *ca.Service,
 	agentSrv *agent.Server,
+	agentClient *agent.Client,
 	bus *eventbus.Bus,
 	ingressAdapter ingress.Adapter,
 ) *App {
@@ -97,9 +99,10 @@ func NewApp(
 		metrics:         metricsReg,
 		caService:       caService,
 		agentSrv:        agentSrv,
+		agentClient:     agentClient,
 		bus:             bus,
 		ingress:         ingressAdapter,
-		reconciler:      reconciler.New(db, rt, ingressAdapter, notifSvc, log),
+		reconciler:      reconciler.New(db, rt, ingressAdapter, notifSvc, log, agentClient),
 	}
 
 	log.SetNotifier(
@@ -154,7 +157,7 @@ func (a *App) startBackgroundServices(eg *errgroup.Group, ctx context.Context) {
 	}
 
 	eg.Go(func() error { return a.reconciler.Run(ctx) })
-	a.log.Info("app", "reconciler started (interval: 30s)")
+	a.log.Info("app", "reconciler started (interval: 30s, worker-hosted services included)")
 
 	a.caService.StartRenewalJob(ctx)
 	a.log.Info("app", "CA certificate renewal job started")
@@ -258,7 +261,7 @@ func (a *App) buildRouter() chi.Router {
 		a.templateLd, a.notifSvc, a.gitSvc, a.webhookSvc,
 		a.riverClient, a.notifierSvc, a.metrics,
 		a.caService,
-		agent.NewClient(a.agentSrv.Registry()),
+		a.agentClient,
 		a.bus,
 		a.ingress,
 		a.cfg.Traefik.BaseDomain, // cookieDomain

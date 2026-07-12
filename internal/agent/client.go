@@ -265,10 +265,13 @@ func (c *Client) ConnectedWorkers() []string {
 // ── Orchestration commands ────────────────────────────────────────────────────
 
 // SendHeal triggers self-healing on a worker node for a given service.
-func (c *Client) SendHeal(_ context.Context, workerID, serviceName, reason string, deploy *agentpb.CmdDeploy) error {
+// Returns the HealResult so callers can persist the (possibly new)
+// AssignedPort — a heal recreates the container, which can get a different
+// dynamically-assigned host port than before.
+func (c *Client) SendHeal(_ context.Context, workerID, serviceName, reason string, deploy *agentpb.CmdDeploy) (*agentpb.HealResult, error) {
 	conn, err := c.conn(workerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result, err := conn.Send(&agentpb.PlaneMessage{
 		CommandId: cmdID(),
@@ -282,19 +285,23 @@ func (c *Client) SendHeal(_ context.Context, workerID, serviceName, reason strin
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if res, ok := result.(*agentpb.HealResult); ok && !res.Success {
-		return fmt.Errorf("heal failed: %s", res.Error)
+	res, ok := result.(*agentpb.HealResult)
+	if !ok {
+		return nil, fmt.Errorf("unexpected result type")
 	}
-	return nil
+	if !res.Success {
+		return res, fmt.Errorf("heal failed: %s", res.Error)
+	}
+	return res, nil
 }
 
 // SendBlueGreen triggers a blue-green deploy on a worker node.
-func (c *Client) SendBlueGreen(_ context.Context, workerID, serviceName, currentSlot, domain string, port int32, tls bool, deploy *agentpb.CmdDeploy) error {
+func (c *Client) SendBlueGreen(_ context.Context, workerID, serviceName, currentSlot, domain string, port int32, tls bool, deploy *agentpb.CmdDeploy) (*agentpb.HealResult, error) {
 	conn, err := c.conn(workerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result, err := conn.Send(&agentpb.PlaneMessage{
 		CommandId: cmdID(),
@@ -311,19 +318,23 @@ func (c *Client) SendBlueGreen(_ context.Context, workerID, serviceName, current
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if res, ok := result.(*agentpb.HealResult); ok && !res.Success {
-		return fmt.Errorf("blue-green failed: %s", res.Error)
+	res, ok := result.(*agentpb.HealResult)
+	if !ok {
+		return nil, fmt.Errorf("unexpected result type")
 	}
-	return nil
+	if !res.Success {
+		return res, fmt.Errorf("blue-green failed: %s", res.Error)
+	}
+	return res, nil
 }
 
 // SendRollingUpdate triggers a rolling update on a worker node.
-func (c *Client) SendRollingUpdate(_ context.Context, workerID, serviceName string, replicas int32, deploy *agentpb.CmdDeploy) error {
+func (c *Client) SendRollingUpdate(_ context.Context, workerID, serviceName string, replicas int32, deploy *agentpb.CmdDeploy) (*agentpb.ScaleResult, error) {
 	conn, err := c.conn(workerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result, err := conn.Send(&agentpb.PlaneMessage{
 		CommandId: cmdID(),
@@ -337,19 +348,23 @@ func (c *Client) SendRollingUpdate(_ context.Context, workerID, serviceName stri
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if res, ok := result.(*agentpb.ScaleResult); ok && !res.Success {
-		return fmt.Errorf("rolling update failed: %s", res.Error)
+	res, ok := result.(*agentpb.ScaleResult)
+	if !ok {
+		return nil, fmt.Errorf("unexpected result type")
 	}
-	return nil
+	if !res.Success {
+		return res, fmt.Errorf("rolling update failed: %s", res.Error)
+	}
+	return res, nil
 }
 
 // SendAutoscale adjusts replica count on a worker node.
-func (c *Client) SendAutoscale(_ context.Context, workerID, serviceName string, current, target int32, deploy *agentpb.CmdDeploy) error {
+func (c *Client) SendAutoscale(_ context.Context, workerID, serviceName string, current, target int32, deploy *agentpb.CmdDeploy) (*agentpb.ScaleResult, error) {
 	conn, err := c.conn(workerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	result, err := conn.Send(&agentpb.PlaneMessage{
 		CommandId: cmdID(),
@@ -364,10 +379,14 @@ func (c *Client) SendAutoscale(_ context.Context, workerID, serviceName string, 
 		},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if res, ok := result.(*agentpb.ScaleResult); ok && !res.Success {
-		return fmt.Errorf("autoscale failed: %s", res.Error)
+	res, ok := result.(*agentpb.ScaleResult)
+	if !ok {
+		return nil, fmt.Errorf("unexpected result type")
 	}
-	return nil
+	if !res.Success {
+		return res, fmt.Errorf("autoscale failed: %s", res.Error)
+	}
+	return res, nil
 }

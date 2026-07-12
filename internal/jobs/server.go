@@ -19,6 +19,7 @@ import (
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/logger"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/metrics"
 	"github.com/tidefly-oss/tidefly-plane/internal/reconciler"
+	"github.com/tidefly-oss/tidefly-plane/internal/scheduler"
 	"gorm.io/gorm"
 )
 
@@ -49,12 +50,13 @@ func NewServer(
 	metricsReg *metrics.Registry,
 	ingressAdapter ingress.Adapter,
 	agentClient *agent.Client,
+	sched *scheduler.Scheduler,
 	rec *reconciler.Reconciler,
 	bus *eventbus.Bus,
 ) (*Server, error) {
 	workers := river.NewWorkers()
 
-	svc := newServiceWorkers(db, rt, ingressAdapter, log, notifSvc, notifier, agentClient, bus)
+	svc := newServiceWorkers(db, rt, ingressAdapter, log, notifSvc, notifier, agentClient, sched, bus)
 	sys := newSystemWorkers(db, rt, log, cfg, notifSvc, notifier, metricsReg, bus)
 
 	river.AddWorker(workers, &DeployWorker{h: svc})

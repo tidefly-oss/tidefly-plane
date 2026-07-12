@@ -10,7 +10,6 @@ import (
 
 	"github.com/riverqueue/river"
 	"github.com/tidefly-oss/tidefly-plane/internal/agent"
-	agentpb "github.com/tidefly-oss/tidefly-plane/internal/agent/proto"
 	"github.com/tidefly-oss/tidefly-plane/internal/converter"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/ingress"
 	"github.com/tidefly-oss/tidefly-plane/internal/infra/runtime"
@@ -18,6 +17,7 @@ import (
 	"github.com/tidefly-oss/tidefly-plane/internal/models"
 	"github.com/tidefly-oss/tidefly-plane/internal/notification"
 	"github.com/tidefly-oss/tidefly-plane/internal/platform/eventbus"
+	"github.com/tidefly-oss/tidefly-plane/internal/scheduler"
 	"gorm.io/gorm"
 )
 
@@ -101,6 +101,7 @@ type ServiceWorkers struct {
 	ingress      ingress.Adapter
 	log          serviceLogger
 	agentClient  *agent.Client
+	scheduler    *scheduler.Scheduler
 	notifSvc     *notification.Service
 	notifier     *notification.Notifier
 	scaleHistory *scaleTracker
@@ -123,6 +124,7 @@ func newServiceWorkers(
 	notifSvc *notification.Service,
 	notifier *notification.Notifier,
 	agentClient *agent.Client,
+	sched *scheduler.Scheduler,
 	bus *eventbus.Bus,
 ) *ServiceWorkers {
 	return &ServiceWorkers{
@@ -131,6 +133,7 @@ func newServiceWorkers(
 		ingress:      ing,
 		log:          log,
 		agentClient:  agentClient,
+		scheduler:    sched,
 		notifSvc:     notifSvc,
 		notifier:     notifier,
 		scaleHistory: &scaleTracker{m: make(map[string]scaleEntry)},
@@ -273,32 +276,26 @@ func (h *ServiceWorkers) buildImage(ctx context.Context, result *converter.Resul
 	return nil
 }
 
-func resolvedToDeployCmd(svc *models.Service, resolved *manifest.ResolvedManifest) *agentpb.CmdDeploy {
-	env := make([]string, 0, len(resolved.Container.Env))
-	for _, e := range resolved.Container.Env {
-		env = append(env, fmt.Sprintf("%s=%s", e.Name, e.Value))
+// selectWorkerForDeploy decides where a NEW service should run: on a
+// connected worker (chosen by the scheduler based on free capacity) or
+// locally on the plane node. Falls back to local — the zero-config,
+// single-node default — whenever there's no scheduler configured, no
+// workers connected, or none have enough free capacity for the request.
+// A build-required service (needs a local Docker build first) always
+// stays local for v1; shipping a built image to a worker is a later
+// phase.
+func (h *ServiceWorkers) selectWorkerForDeploy(ctx context.Context, resolved *manifest.ResolvedManifest, buildRequired bool) string {
+	if h.scheduler == nil || buildRequired {
+		return ""
 	}
-	ports := make([]*agentpb.PortSpec, 0)
-	if resolved.Expose.Port > 0 {
-		ports = append(ports, &agentpb.PortSpec{
-			ContainerPort: int32(resolved.Expose.Port),
-			HostPort:      0,
-			Protocol:      "tcp",
-		})
+	cpuCores, memMB := manifest.RequestFromResources(resolved.Container.Resources)
+	workerID, err := h.scheduler.SelectWorker(ctx, scheduler.ResourceRequest{CPUCores: cpuCores, MemMB: memMB})
+	if err != nil {
+		// ErrNoCapacity (or no scheduler/db issue) → local fallback is the
+		// correct behavior, not a failure worth logging loudly.
+		return ""
 	}
-	return &agentpb.CmdDeploy{
-		ProjectId:   svc.ProjectID,
-		ServiceName: svc.Name,
-		Image:       resolved.Container.Image,
-		Env:         env,
-		Ports:       ports,
-		Labels: map[string]string{
-			"tidefly.service":    svc.Name,
-			"tidefly.service-id": svc.ID.String(),
-			"tidefly.project":    svc.ProjectID,
-		},
-		Network: proxyNetwork,
-	}
+	return workerID
 }
 
 // ── Worker Implementations ────────────────────────────────────────────────────
@@ -350,6 +347,20 @@ func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) err
 	if resolved.Name != "" && svc.Name != resolved.Name {
 		w.h.db.Model(&svc).Update("name", resolved.Name)
 		svc.Name = resolved.Name
+	}
+
+	// Decide placement before doing any actual work — a worker deploy
+	// skips local network/volume/build setup entirely, those are the
+	// worker's own responsibility.
+	workerID := w.h.selectWorkerForDeploy(ctx, resolved, result.BuildRequired)
+
+	if workerID != "" {
+		if err := w.deployToWorker(ctx, &svc, resolved, workerID); err != nil {
+			w.h.markFailed(&svc, err)
+			return err
+		}
+		w.h.log.Info("jobs", fmt.Sprintf("service deploy complete: id=%s name=%s worker=%s", p.ServiceID, svc.Name, workerID))
+		return nil
 	}
 
 	primaryNet, err := w.h.primaryNetwork(ctx, svc.ProjectID)
@@ -408,11 +419,67 @@ func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) err
 		"public_url":    publicURL,
 	})
 
-	if w.h.notifier != nil {
+	w.h.finishDeploy(ctx, &svc, publicURL, p.ServiceID)
+	w.h.log.Info("jobs", fmt.Sprintf("service deploy complete: id=%s name=%s", p.ServiceID, svc.Name))
+	return nil
+}
+
+// deployToWorker handles the initial placement path for a service the
+// scheduler picked a worker for. Mirrors the local path's end state
+// (status=running, manifest_json persisted, public_url set) but the
+// container itself is created by the agent, not the local runtime.
+func (w *DeployWorker) deployToWorker(ctx context.Context, svc *models.Service, resolved *manifest.ResolvedManifest, workerID string) error {
+	deployCmd := manifest.ToCmdDeploy(svc, resolved, 0)
+
+	res, err := w.h.agentClient.Deploy(ctx, workerID, agent.DeployRequest{
+		ProjectID:   deployCmd.ProjectId,
+		ServiceName: deployCmd.ServiceName,
+		Image:       deployCmd.Image,
+		Env:         deployCmd.Env,
+		Ports:       deployCmd.Ports,
+		Labels:      deployCmd.Labels,
+		Limits:      deployCmd.Limits,
+		Volumes:     deployCmd.Volumes,
+		Network:     deployCmd.Network,
+	})
+	if err != nil {
+		return fmt.Errorf("worker deploy: %w", err)
+	}
+
+	var publicURL string
+	if resolved.Expose.Domain != "" {
+		scheme := "https"
+		if !resolved.Expose.TLS {
+			scheme = "http"
+		}
+		publicURL = fmt.Sprintf("%s://%s", scheme, resolved.Expose.Domain)
+	}
+
+	rawJSON, _ := json.Marshal(resolved)
+	updates := map[string]any{
+		"name":          svc.Name,
+		"status":        models.ServiceStatusRunning,
+		"manifest_json": string(rawJSON),
+		"public_url":    publicURL,
+		"worker_id":     workerID,
+	}
+	if res.AssignedPort > 0 {
+		updates["assigned_port"] = res.AssignedPort
+	}
+	w.h.db.Model(&models.Service{}).Where("id = ?", svc.ID).Updates(updates)
+
+	w.h.finishDeploy(ctx, svc, publicURL, svc.ID.String())
+	return nil
+}
+
+// finishDeploy runs the side effects common to both the local and
+// worker-hosted success paths: notification + event bus.
+func (h *ServiceWorkers) finishDeploy(ctx context.Context, svc *models.Service, publicURL, deployID string) {
+	if h.notifier != nil {
 		var settings models.SystemSettings
-		if err := w.h.db.WithContext(ctx).First(&settings).Error; err == nil &&
+		if err := h.db.WithContext(ctx).First(&settings).Error; err == nil &&
 			settings.ExternalNotificationsEnabled && settings.NotifyOnDeploy {
-			w.h.notifier.Send(ctx, notification.Event{
+			h.notifier.Send(ctx, notification.Event{
 				Title:   fmt.Sprintf("[Deploy] %s", svc.Name),
 				Message: fmt.Sprintf("Service %q successfully deployed (url: %s)", svc.Name, publicURL),
 				Level:   "info",
@@ -420,16 +487,16 @@ func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) err
 		}
 	}
 
-	if w.h.bus != nil {
-		w.h.bus.Publish(eventbus.Event{
+	if h.bus != nil {
+		h.bus.Publish(eventbus.Event{
 			Type:  eventbus.EventDeployDone,
 			Topic: eventbus.TopicDeploy,
 			Payload: eventbus.DeployDonePayload{
-				DeployID:  p.ServiceID,
-				ServiceID: p.ServiceID,
+				DeployID:  deployID,
+				ServiceID: svc.ID.String(),
 			},
 		})
-		w.h.bus.Publish(eventbus.Event{
+		h.bus.Publish(eventbus.Event{
 			Type:  eventbus.EventServiceCreated,
 			Topic: eventbus.TopicServices,
 			Payload: eventbus.ServicePayload{
@@ -439,9 +506,6 @@ func (w *DeployWorker) Work(ctx context.Context, job *river.Job[DeployArgs]) err
 			},
 		})
 	}
-
-	w.h.log.Info("jobs", fmt.Sprintf("service deploy complete: id=%s name=%s", p.ServiceID, svc.Name))
-	return nil
 }
 
 // ── Redeploy ──────────────────────────────────────────────────────────────────
@@ -795,13 +859,18 @@ func (w *HealWorker) Work(ctx context.Context, job *river.Job[HealArgs]) error {
 		if err != nil {
 			return fmt.Errorf("resolve: %w", err)
 		}
-		deployCmd := resolvedToDeployCmd(&svc, resolved)
-		if err := w.h.agentClient.SendHeal(ctx, svc.WorkerID, svc.Name, p.Reason, deployCmd); err != nil {
+		deployCmd := manifest.ToCmdDeploy(&svc, resolved, 0)
+		res, err := w.h.agentClient.SendHeal(ctx, svc.WorkerID, svc.Name, p.Reason, deployCmd)
+		if err != nil {
 			w.h.db.Model(&svc).Update("status", models.ServiceStatusFailed)
 			w.h.notifyHealFailed(ctx, svc.Name, err)
 			return fmt.Errorf("worker self-heal %q: %w", p.ServiceName, err)
 		}
-		w.h.db.Model(&svc).Update("status", models.ServiceStatusRunning)
+		updates := map[string]any{"status": models.ServiceStatusRunning}
+		if res != nil && res.AssignedPort > 0 {
+			updates["assigned_port"] = res.AssignedPort
+		}
+		w.h.db.Model(&svc).Updates(updates)
 		w.h.notifyHealRecovered(ctx, svc.Name)
 		return nil
 	}
@@ -1130,7 +1199,7 @@ func (w *AutoscaleWorker) processWorkerAutoscale(
 	avgCPU := metrics.CpuPercent
 	avgMem := metrics.MemUsedMb / metrics.MemTotalMb * 100
 	target := float64(as.Target)
-	deployCmd := resolvedToDeployCmd(svc, resolved)
+	deployCmd := manifest.ToCmdDeploy(svc, resolved, 0)
 
 	switch {
 	case (avgCPU >= target || avgMem >= target) && current < int32(as.Max):
@@ -1138,8 +1207,12 @@ func (w *AutoscaleWorker) processWorkerAutoscale(
 			return nil
 		}
 		w.h.log.Info("jobs", fmt.Sprintf("worker autoscale UP: %s %d→%d", svc.Name, current, current+1))
-		if err := w.h.agentClient.SendAutoscale(ctx, svc.WorkerID, svc.Name, current, current+1, deployCmd); err != nil {
+		res, err := w.h.agentClient.SendAutoscale(ctx, svc.WorkerID, svc.Name, current, current+1, deployCmd)
+		if err != nil {
 			return err
+		}
+		if res != nil && len(res.AssignedPorts) > 0 && res.AssignedPorts[0] > 0 {
+			w.h.db.Model(svc).Update("assigned_port", res.AssignedPorts[0])
 		}
 		entry.lastScaleUp = now
 		entry.belowThresholdSince = time.Time{}
@@ -1155,7 +1228,7 @@ func (w *AutoscaleWorker) processWorkerAutoscale(
 			return nil
 		}
 		w.h.log.Info("jobs", fmt.Sprintf("worker autoscale DOWN: %s %d→%d", svc.Name, current, current-1))
-		if err := w.h.agentClient.SendAutoscale(ctx, svc.WorkerID, svc.Name, current, current-1, deployCmd); err != nil {
+		if _, err := w.h.agentClient.SendAutoscale(ctx, svc.WorkerID, svc.Name, current, current-1, deployCmd); err != nil {
 			return err
 		}
 		entry.lastScaleDown = now

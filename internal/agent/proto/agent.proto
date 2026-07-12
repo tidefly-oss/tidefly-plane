@@ -46,6 +46,8 @@ message AgentHello {
   string arch = 3;
   string runtime_type = 4;
   string hostname = 5;
+  int32 cpu_cores = 6;      // total logical CPU cores on the worker
+  int64 mem_total_mb = 7;   // total RAM in MB on the worker
 }
 
 message AgentHeartbeat {
@@ -108,6 +110,7 @@ message DeployResult {
   bool success = 2;
   string container_id = 3;
   string error = 4;
+  int32 assigned_port = 5; // host port Docker bound the exposed container port to
 }
 
 message HealResult {
@@ -115,6 +118,7 @@ message HealResult {
   bool success = 2;
   string container_id = 3;
   string error = 4;
+  int32 assigned_port = 5;
 }
 
 message ScaleResult {
@@ -122,6 +126,7 @@ message ScaleResult {
   bool success = 2;
   int32 replicas = 3; // actual replica count after scale
   string error = 4;
+  repeated int32 assigned_ports = 5; // one per replica, in order
 }
 
 message ErrorEvent {

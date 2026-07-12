@@ -194,6 +194,12 @@ func (s *Server) handleHello(stream proto.AgentService_ConnectServer, worker *mo
 	worker.OS = hello.Hello.Os
 	worker.Arch = hello.Hello.Arch
 	worker.RuntimeType = hello.Hello.RuntimeType
+	if hello.Hello.CpuCores > 0 {
+		worker.CPUCores = hello.Hello.CpuCores
+	}
+	if hello.Hello.MemTotalMb > 0 {
+		worker.MemTotalMB = hello.Hello.MemTotalMb
+	}
 	s.db.Save(worker)
 
 	return stream.Send(

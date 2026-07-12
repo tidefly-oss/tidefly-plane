@@ -36,6 +36,13 @@ type WorkerNode struct {
 	Arch         string `gorm:"type:varchar(32)" json:"arch,omitempty"`
 	RuntimeType  string `gorm:"type:varchar(32)" json:"runtime_type,omitempty"`
 
+	// Absolute capacity, reported once in AgentHello on connect. Combined
+	// with the live CPUPercent/MemPercent below, this lets the scheduler
+	// compute actual free headroom (in cores / MB) instead of comparing
+	// percentages across workers with different hardware.
+	CPUCores   int32 `gorm:"default:0" json:"cpu_cores"`
+	MemTotalMB int64 `gorm:"default:0" json:"mem_total_mb"`
+
 	CPUPercent     float64 `gorm:"type:numeric(5,2);default:0" json:"cpu_percent"`
 	MemPercent     float64 `gorm:"type:numeric(5,2);default:0" json:"mem_percent"`
 	ContainerCount int32   `gorm:"default:0"                   json:"container_count"`
@@ -63,6 +70,23 @@ func (w *WorkerNode) UpdateHeartbeat(cpuPercent, memPercent float64, containerCo
 	w.CPUPercent = cpuPercent
 	w.MemPercent = memPercent
 	w.ContainerCount = containerCount
+}
+
+// FreeCPUCores estimates currently-free CPU cores from the last heartbeat.
+// Returns 0 if capacity was never reported (e.g. pre-upgrade agent).
+func (w *WorkerNode) FreeCPUCores() float64 {
+	if w.CPUCores <= 0 {
+		return 0
+	}
+	return float64(w.CPUCores) * (1 - w.CPUPercent/100)
+}
+
+// FreeMemMB estimates currently-free RAM in MB from the last heartbeat.
+func (w *WorkerNode) FreeMemMB() float64 {
+	if w.MemTotalMB <= 0 {
+		return 0
+	}
+	return float64(w.MemTotalMB) * (1 - w.MemPercent/100)
 }
 
 // ── Git Integrations ──────────────────────────────────────────────────────────

@@ -41,6 +41,13 @@ type Service struct {
 	// Empty = runs on the local plane node.
 	WorkerID string `gorm:"type:varchar(64);default:''" json:"worker_id,omitempty"`
 
+	// AssignedPort is the host port Docker bound the exposed container port
+	// to on the worker (dynamically assigned — Traefik needs worker_ip:port
+	// to route since it can't resolve the container by Docker network name
+	// across hosts, unlike same-host services). Irrelevant when WorkerID is
+	// empty (local services route via the shared Docker network directly).
+	AssignedPort int32 `gorm:"default:0" json:"assigned_port,omitempty"`
+
 	// ManifestJSON is the source of truth for desired state.
 	// Stored as JSON internally, defined by Contributors as JSON templates.
 	ManifestService bool   `gorm:"not null;default:false" json:"manifest_service"`
